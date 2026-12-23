@@ -1,0 +1,2245 @@
+-- Anime Incursion v1.6 | PC | Authorized lobby and stage automation
+-- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
+-- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
+-- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
+-- Use only one copy. Unload stops the session. Right Shift toggles the window.
+-- Half-hour x5 handles the results UI. Story and Legend return after results and resume in priority order.
+-- Webhook is opt-in. The separate per-account Discord file contains the URL in plain text.
+-- Auto Play uses the reward feed to report repeated rounds in the same place.
+-- Enabled challenges jump the queue after reset, only at a match boundary.
+-- The literal below contains this file's source so it can travel without a URL.
+local source=[====[
+local source,arrival=...
+local LOBBY=98761131900777
+local storyPlaces={[71732073312122]=true,[82880906748524]=true,[115064673448500]=true,[88028701957615]=true,[90131672664037]=true}
+if not game:IsLoaded() then game.Loaded:Wait() end
+if game.PlaceId~=LOBBY and not storyPlaces[game.PlaceId] then return end
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local Input = game:GetService("UserInputService")
+local Http = game:GetService("HttpService")
+local Teleport = game:GetService("TeleportService")
+local me = Players.LocalPlayer
+while not me do task.wait(0.25) me = Players.LocalPlayer end
+local pg = me:WaitForChild("PlayerGui")
+-- The handoff is data only. Use this same file on lobby and battle loads.
+local prefix="IncursionQueue_"..tostring(me.UserId).."_"
+local disk=type(readfile)=="function" and type(writefile)=="function" and type(isfile)=="function"
+local ticketPath=prefix.."round.json"
+local function putTicket(value)
+    if not disk then return false end
+    return pcall(function()
+        local data=Http:JSONEncode(value or {cancelled=true})
+        writefile(ticketPath,data)
+        assert(readfile(ticketPath)==data)
+    end)
+end
+local function readTicket()
+    if not disk then return end
+    local ok,t=pcall(function()
+        if isfile(ticketPath) then return Http:JSONDecode(readfile(ticketPath)) end
+    end)
+    if not ok or type(t)~="table" or t.universe~=game.GameId or t.user~=me.UserId
+        or type(t.time)~="number" or type(t.id)~="string" or type(t.window)~="number" then return end
+    local age=workspace:GetServerTimeNow()-t.time
+    if age>=-10 and age<2400 and (t.phase=="out" or t.phase=="return") then return t end
+end
+local ticket=readTicket()
+-- The queued copy receives a one-use identifier for this player's next trip.
+-- This is only a local copy of this script. No downloaded code or startup files.
+local queueNext=type(queue_on_teleport)=="function" and queue_on_teleport
+    or (type(queueonteleport)=="function" and queueonteleport or nil)
+local guiName="IncursionDungeonQueuePC"
+local battleGui="IncursionResultWatch"
+if arrival then
+    if not ticket or ticket.stopped or ticket.autoExecute~=true or ticket.once~=arrival then return end
+    if game.PlaceId~=LOBBY and (ticket.phase~="out" or
+        (ticket.place~=game.PlaceId and game.PlaceId~=115064673448500)) then return end
+end
+-- Ignore a second launch from an executor's own startup folder.
+if pg:FindFirstChild(guiName) or pg:FindFirstChild(battleGui) then return end
+
+local function armNext(t)
+    if not disk or not queueNext then return false,"Queue or file API unavailable" end
+    local once=Http:GenerateGUID(false)
+    t.once=once
+    t.autoExecute=true
+    if not putTicket(t) then return false,"Could not save trip" end
+    -- Only the script's static source and a generated GUID are included.
+    local queued="local source=[=====[\n"..source.."]".."=====]\n"
+        .."local run,err=loadstring(source)\nif not run then warn(err) return end\n"
+        .."return run(source,"..string.format("%q",once)..")"
+    local ok,answer=pcall(queueNext,queued)
+    if not ok or answer==false then
+        t.once=nil t.autoExecute=false
+        putTicket(t)
+        return false,"Executor declined teleport queue"
+    end
+    return true
+end
+local function enterBattle(t)
+    if not t or t.stopped or t.phase~="out" then return false end
+    if t.place~=game.PlaceId and game.PlaceId~=115064673448500 then return false end
+    t.battleSeen=true
+    if t.autoExecute then
+        local ok,reason=armNext(t)
+        if not ok then
+            t.once=nil t.autoExecute=false putTicket(t)
+            warn("[Incursion] "..reason..". Run manually after travel.")
+            return true,"Manual next load"
+        end
+    elseif not putTicket(t) then
+        warn("[Incursion] Could not save round")
+        return false
+    end
+    return true
+end
+
+local function visible(obj)
+    if obj.AbsoluteSize.X<2 or obj.AbsoluteSize.Y<2 then return false end
+    local cam=workspace.CurrentCamera
+    if cam and obj.AbsolutePosition then
+        local a,b,v=obj.AbsolutePosition,obj.AbsoluteSize,cam.ViewportSize
+        if a.X+b.X<=0 or a.Y+b.Y<=0 or a.X>=v.X or a.Y>=v.Y then return false end
+    end
+    local p=obj
+    while p and p~=pg do
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        if p:IsA("ScreenGui") and not p.Enabled then return false end
+        if p:IsA("CanvasGroup") and p.GroupTransparency>=0.98 then return false end
+        p=p.Parent
+    end
+    return p==pg
+end
+local function normalized(s)
+    return (s:lower():gsub("<.->",""):gsub("[%s%p%d]",""))
+end
+-- The shared PSD atlas contains both result banners. Text is a fallback.
+local function resultOf(o)
+    if o:IsA("ImageLabel") or o:IsA("ImageButton") then
+        if o.ImageTransparency<0.95 and o.Image:find("84322482247414",1,true) then
+            local a=o.ImageRectOffset
+            if math.abs(a.X-815)<=4 and math.abs(a.Y-671)<=4 then return "win" end
+            if math.abs(a.X-760)<=4 and math.abs(a.Y-856)<=4 then return "loss" end
+        end
+    elseif (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency<0.95 then
+        local word=normalized(o.Text)
+        if word=="victory" or word=="youwin" or word=="stageclear"
+            or word=="challengecomplete" or word=="ชนะ" or word=="ชัยชนะ" then return "win" end
+        if word=="defeat" or word=="youlose" or word=="gameover" or word=="พ่ายแพ้" then return "loss" end
+    end
+end
+-- Half-hour slots are positions. "Chapter 8" can be slot four.
+local half={"ChallengeHalfHour","ChallengeHalfHour2","ChallengeHalfHour3","ChallengeHalfHour4","ChallengeHalfHour5"}
+local function slotOf(id)
+    for i,key in ipairs(half) do if id==key then return i end end
+end
+local function plain(s)
+    return (s:gsub("<.->",""):gsub("%s",""):lower())
+end
+local function buttonFor(o)
+    while o and o~=pg do
+        if o:IsA("GuiButton") then return o end
+        o=o.Parent
+    end
+end
+local function textOf(o)
+    if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency<0.98 then
+        return o.Text
+    end
+end
+-- Discord is opt-in. The destination is stored separately and is never copied
+-- into a profile, queued code, a match ticket or a status message.
+local function createReports()
+    local api={}
+    local destFile=prefix.."discord.json"
+    local statsFile=prefix.."runs.json"
+    local function read(path)
+        if not disk then return nil end
+        local ok,v=pcall(function()
+            if isfile(path) then return Http:JSONDecode(readfile(path)) end
+        end)
+        if ok and type(v)=="table" then return v end
+    end
+    local function write(path,value)
+        if not disk then return false end
+        return pcall(function()
+            local data=Http:JSONEncode(value)
+            writefile(path,data)
+            assert(readfile(path)==data)
+        end)
+    end
+    local function validURL(value)
+        if type(value)~="string" then return end
+        value=value:gsub("^https://discord%.com/api/v10/webhooks/","https://discord.com/api/webhooks/")
+        local id,token=value:match("^https://discord%.com/api/webhooks/(%d+)/([%w_%.%-]+)$")
+        if id and #id>=15 and #id<=22 and #token>=30 and #token<=160 then return value end
+    end
+    local cfg=read(destFile) or {}
+    local url=validURL(cfg.url)
+    local enabled=cfg.enabled==true and url~=nil
+    local httpSend=type(request)=="function" and request or type(http_request)=="function" and http_request or nil
+    local function fresh()
+        return {runs=0,wins=0,auto=0,seconds=0,counts={},items={},estimated={},last="",status="No messages sent"}
+    end
+    local stats=read(statsFile) or fresh()
+    if type(stats.items)~="table" or type(stats.estimated)~="table" or type(stats.counts)~="table"
+        or type(stats.runs)~="number" or type(stats.wins)~="number" or type(stats.seconds)~="number" then
+        stats=fresh()
+    end
+    stats.auto=tonumber(stats.auto) or 0
+    function api.state() return url~=nil,enabled,stats,httpSend~=nil end
+    function api.configure(action,raw)
+        local nextURL,on=url,enabled
+        if action=="save" then
+            nextURL=validURL((raw or ""):match("^%s*(.-)%s*$"))
+            if not nextURL then return "Check the Discord webhook URL." end
+            on=false
+        elseif action=="clear" then nextURL=nil on=false
+        elseif action=="toggle" then
+            if not url then return "Save a Discord URL first." end
+            if not enabled and not httpSend then return "HTTP request function unavailable." end
+            on=not enabled
+        else return "Unknown action" end
+        if not write(destFile,{url=nextURL,enabled=on}) then return "Cannot update local webhook file." end
+        if not on then write(prefix.."balance_updates.json",{records={}}) end
+        url=nextURL enabled=on
+        if action=="save" then return "URL saved. Test it, then enable match reports." end
+        if action=="clear" then return "URL removed. Reports off." end
+        return on and "Match reports on." or "Match reports off."
+    end
+    function api.reset()
+        local s=fresh()
+        if not write(statsFile,s) then return "Could not reset counters." end
+        stats=s
+        write(prefix.."balance_updates.json",{records={}})
+        return "Counters reset. Saved URL unchanged."
+    end
+    local function clock(n)
+        n=math.max(0,math.floor(n))
+        return string.format("%02d:%02d:%02d",math.floor(n/3600),math.floor(n/60)%60,n%60)
+    end
+    api.clock=clock
+    local function post(embed,messageId)
+        if not url then return "Save a Discord URL first." end
+        if not httpSend then return "HTTP request function unavailable." end
+        local endpoint=messageId and (url.."/messages/"..messageId) or (url.."?wait=true")
+        local ok,response=pcall(function()
+            return httpSend({Url=endpoint,Method=messageId and "PATCH" or "POST",Headers={["Content-Type"]="application/json"},
+                Body=Http:JSONEncode({username=not messageId and "Anime Incursion" or nil,allowed_mentions={parse={}},embeds={embed}})})
+        end)
+        if not ok or type(response)~="table" then return "Network error. Check Discord access." end
+        local code=tonumber(response.StatusCode or response.Status or response.status_code)
+        if code and code>=200 and code<300 then
+            local decoded,body=pcall(function() return Http:JSONDecode(response.Body) end)
+            local msg=decoded and type(body)=="table" and body.id
+            if type(msg)=="string" and msg:match("^%d+$") then return "Delivered",msg end
+            return "Delivered"
+        end
+        if code==429 then
+            local decoded,body=pcall(function() return Http:JSONDecode(response.Body) end)
+            local delay=decoded and type(body)=="table" and tonumber(body.retry_after)
+            return "Discord rate limit (429)",nil,math.max(1,delay or 3)
+        end
+        if code==404 or code==401 or code==403 then return "Check URL or channel access ("..code..")" end
+        return "Delivery unconfirmed / HTTP "..tostring(code or "?")
+    end
+    function api.test()
+        return post({title="Anime Incursion  /  Webhook test",description="เชื่อมต่อสำเร็จ • ข้อความทดสอบ ไม่นับเป็นรอบเล่น",color=16740143})
+    end
+
+    -- Only accept known item names on the results screen. A reward feed row
+    -- can also supply the display name of a newly added game item.
+    local names={}
+    local function register(name)
+        local k=plain(name)
+        names[k]=name
+        names[k.."s"]=name
+        names[k.."es"]=name
+    end
+    for name in ("Gems|Gold|XP|Pass Points|Trait Crystals|Sub-Trait Crystals|Stat Cubes|Perfect Cubes|Stat Locks|Wheel Spins|Spirit Quartz|White Star|Ramen|Meat|Soul Reaper Badge|Pirate Flag|Straw Hat|Leaf Village Headband|Icha Icha Paradise|Soul Reaper Symbol|Arrancar Symbol|Incursion Token|Lotus Token|Dimple|Pelt|Crow's Ring|King's Throne|Red Star|Orange Star|Yellow Star|Green Star|Cyan Star|Purple Star|Rainbow Star|Pirate Hat|Pirate Vest|Pirate Shorts|Pirate Slingshot|Leaf Headband|Shinobi Jacket|Shinobi Pants|Shinobi Shuriken|Saiyan Hair|Saiyan Gi|Saiyan Pants|Soul Reaper Sword|Z Sword Replica|Gum Gum V2|Trusty Slingshot|Eyepatch|Energy Spear|Rage Mask|Sage Scroll|Toad|Orihem's Clip"):gmatch("[^|]+") do register(name) end
+    names.passxp="Pass Points" names.passpoint="Pass Points"
+    names.statchips="Stat Cubes" names.subcrystals="Sub-Trait Crystals"
+    names.gem="Gems" names.experience="XP"
+    local function amount(raw)
+        if type(raw)~="string" then return end
+        local s=plain(raw):gsub(",",""):gsub("×","x")
+        local n,unit=s:match("^[+x]?(%d+%.?%d*)([kmb]?)x?$")
+        n=tonumber(n)
+        if n and n>0 and n<1e12 then
+            return math.floor(n*(({k=1000,m=1000000,b=1000000000})[unit] or 1)+0.5),unit~=""
+        end
+    end
+    local function duration(s)
+        if type(s)~="string" then return end
+        s=plain(s):gsub("^playtime:?","")
+        local h,m,n=s:match("^(%d+):(%d%d):(%d%d)$")
+        if not n then m,n=s:match("^(%d+):(%d%d)$") h=0 end
+        if n and tonumber(n)<60 and tonumber(m)<120 then return tonumber(h)*3600+tonumber(m)*60+tonumber(n) end
+    end
+    local function label(o)
+        if o and (o:IsA("TextLabel") or o:IsA("TextButton")) then return o.Text end
+    end
+    local function safe(s)
+        return type(s)=="string" and #s<=60 and s:match("^[%w][%w %-%.'()]+$") and s or nil
+    end
+    -- Rows count up, and their matching "Gained" lines can appear earlier.
+    -- Keep the last observed total per widget across restarts in the SAME place.
+    -- A fresh widget may award exactly the same item and quantity next run.
+    local function newSample(previous,started)
+        return {rows={},lines={},started=started or os.clock(),
+            seen=previous and previous.seen or setmetatable({},{__mode="k"})}
+    end
+    api.newSample=newSample
+    local function observe(x,entries,o,name,total,approx,stamp,series)
+        if not name or not total then return end
+        local prev=x.seen[o]
+        if prev and (prev.name~=name or prev.series~=series) then prev=nil end
+        if prev and total==prev.total then return end
+        local old=entries[o]
+        local base=old and old.base or (prev and prev.total or 0)
+        if not prev or total<prev.total then base=0 end
+        x.seen[o]={name=name,total=total,series=series}
+        if total<=base then return end
+        entries[o]={name=name,n=total-base,approx=approx,at=stamp,base=base}
+        x.changed=stamp
+    end
+    function api.poll(x)
+        local feed=pg:FindFirstChild("RewardFeed")
+        if not feed and x.feed and x.feed.Parent then feed=x.feed end
+        if not feed or (feed:IsA("ScreenGui") and not feed.Enabled) then return end
+        local stamp=os.clock()
+        for _,o in ipairs(feed:GetDescendants()) do
+            local key=o.Name:match("^Row_(.+)$")
+            if key and o.Parent and o.Parent.Name=="Feed" then
+                local raw=label(o:FindFirstChild("Name"))
+                local name=names[plain(raw or "")] or names[plain(key)] or safe(raw)
+                local text=label(o:FindFirstChild("Amount"))
+                local n,approx=amount(text)
+                if text and plain(text)=="+0" then x.seen[o]=nil end
+                observe(x,x.rows,o,name,n,approx,stamp)
+            elseif o.Name=="Words" and o.Parent and o.Parent.Name=="Line" then
+                local line=(label(o) or ""):gsub("<.->","")
+                local num,raw,mult=line:match("^Gained%s+([%d.,kKmMbB]+)%s+([^!]+)!%s*x?(%d*)$")
+                if raw then
+                    local n,approx=amount(num)
+                    if n then observe(x,x.lines,o,names[plain(raw)],n*(tonumber(mult) or 1),approx,stamp,num) end
+                end
+            end
+        end
+    end
+    -- Auto Play restarts on boss death without showing Victory or a Back button.
+    -- Require a cluster of distinct match rewards, never just one animated row.
+    function api.burst(x,now)
+        local found,first={},nil
+        for _,entries in ipairs({x.rows,x.lines}) do
+            for o,e in pairs(entries) do
+                if now-e.at<=2.5 then
+                    if e.name=="XP" or e.name=="Pass Points" or e.name=="Gems" or e.name=="Gold" then
+                        found[e.name]=true
+                        first=math.min(first or e.at,e.at)
+                    end
+                elseif now-e.at>9 and not x.ended then entries[o]=nil end
+            end
+        end
+        local n=0
+        for _ in pairs(found) do n=n+1 end
+        if n>=2 then return first end
+    end
+    local function extract(x,back)
+        local items,est={},{}
+        local function merge(entries)
+            local totals,approx={},{}
+            for _,e in pairs(entries) do
+                if e.at>=(x.ended or os.clock())-3 then
+                    totals[e.name]=(totals[e.name] or 0)+e.n
+                    if e.approx then approx[e.name]=true end
+                end
+            end
+            for name,n in pairs(totals) do
+                if not items[name] or (not approx[name] and n>=items[name]) then
+                    items[name]=n est[name]=approx[name]
+                end
+            end
+        end
+        merge(x.rows) merge(x.lines)
+        local root=back
+        while root and root.Parent and root.Parent~=pg and not root:IsA("ScreenGui") do root=root.Parent end
+        local seconds
+        local cards={}
+        if root and root~=pg then
+            for _,o in ipairs(root:GetDescendants()) do
+                local raw=label(o)
+                if raw and visible(o) then
+                    local k=normalized(raw)
+                    if k=="playtime" or normalized(o.Name)=="playtime" then
+                        seconds=seconds or duration(raw)
+                        if not seconds and o.Parent then
+                            for _,v in ipairs(o.Parent:GetDescendants()) do
+                                if label(v) and visible(v) then seconds=duration(label(v)) if seconds then break end end
+                            end
+                        end
+                    end
+                    local val=plain(raw)
+                    if val:match("^[x+]%d") or val:match("^%d[%d,.]*x$") then
+                        local n,approx=amount(raw)
+                        local p=o.Parent
+                        local inRewards=false
+                        while p and p~=root do
+                            local node=normalized(p.Name)
+                            if node:find("reward",1,true) or node:find("loot",1,true) or node:find("drops",1,true) then
+                                inRewards=true break
+                            end
+                            p=p.Parent
+                        end
+                        if n and inRewards then
+                            local card=o.Parent
+                            for _=1,3 do
+                                if not card or card==root then break end
+                                local item=names[plain(card.Name)]
+                                local ambiguous=false
+                                for _,v in ipairs(card:GetDescendants()) do
+                                    local name=label(v) and names[plain(v.Text)]
+                                    if name then
+                                        if item and item~=name then ambiguous=true end
+                                        item=name
+                                    end
+                                end
+                                if ambiguous then break end
+                                if item then
+                                    cards[card]={name=item,n=n,approx=approx,at=os.clock()}
+                                    break
+                                end
+                                card=card.Parent
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        merge(cards)
+        return items,est,seconds
+    end
+    api.extract=extract
+    local rank={Gems=1,Gold=2,XP=3,["Pass Points"]=4}
+    local function rewardList(t,estimated)
+        local keys={}
+        for k in pairs(t) do if safe(k) then table.insert(keys,k) end end
+        table.sort(keys,function(a,b)
+            local x,y=rank[a] or 10,rank[b] or 10
+            if x==y then return a<b end
+            return x<y
+        end)
+        if #keys==0 then return "ไม่พบข้อมูลรางวัล" end
+        local out=""
+        for _,k in ipairs(keys) do
+            local line=k..(estimated[k] and " ≈ +" or " +")..tostring(t[k])
+            if #out+#line>960 then return out.."\n…" end
+            out=out..(out=="" and "" or "\n")..line
+        end
+        return out
+    end
+    -- Resolve only the rewards in this match. Missing balances stay unknown.
+    local attrs={Gems="Gems",Gold="Gold",XP="XP",["Pass Points"]="PassPoints",
+        ["Trait Crystals"]="TraitCrystals",["Sub-Trait Crystals"]="SubCrystals",
+        ["Stat Cubes"]="StatChips",["Perfect Cubes"]="PerfectCubes",["Stat Locks"]="StatLocks"}
+    local itemIds={}
+    for entry in ("SpiritQuartz=Spirit Quartz|WhiteStar=White Star|Ramen=Ramen|Meat=Meat|SoulReaperBadge=Soul Reaper Badge|PirateFlag=Pirate Flag|StrawHat=Straw Hat|LeafVillageHeadband=Leaf Village Headband|IchaIchaParadise=Icha Icha Paradise|SoulReaperSymbol=Soul Reaper Symbol|ArrancarSymbol=Arrancar Symbol|IncursionToken=Incursion Token|LotusToken=Lotus Token|Dimple=Dimple|Pelt=Pelt|MangekyoSharingan=Crow's Ring|KingsThrone=King's Throne|RedStar=Red Star|OrangeStar=Orange Star|YellowStar=Yellow Star|GreenStar=Green Star|CyanStar=Cyan Star|PurpleStar=Purple Star|RainbowStar=Rainbow Star|PirateHat=Pirate Hat|PirateVest=Pirate Vest|PirateShorts=Pirate Shorts|PirateSlingshot=Pirate Slingshot|LeafHeadband=Leaf Headband|ShinobiJacket=Shinobi Jacket|ShinobiPants=Shinobi Pants|ShinobiShuriken=Shinobi Shuriken|SaiyanHair=Saiyan Hair|SaiyanGi=Saiyan Gi|SaiyanPants=Saiyan Pants|SoulReaperSword=Soul Reaper Sword|ZSwordReplica=Z Sword Replica|GumGumV2=Gum Gum V2|TrustySlingshot=Trusty Slingshot|Eyepatch=Eyepatch|EnergySpear=Energy Spear|RageMask=Rage Mask|SageScroll=Sage Scroll|Toad=Toad|OrihemClip=Orihem's Clip"):gmatch("[^|]+") do
+        local id,name=entry:match("^([^=]+)=(.+)$")
+        itemIds[name]=id
+    end
+    local function balances(wanted)
+        local result={}
+        local needItems=false
+        for name in pairs(wanted) do
+            if not attrs[name] then needItems=true end
+        end
+        local bag
+        if needItems then
+            local lobby=RS:FindFirstChild("LobbyUI")
+            local rem=lobby and lobby:FindFirstChild("Remotes")
+            local rf=rem and rem:FindFirstChild("Request")
+            if rf then
+                local ready=false
+                task.spawn(function()
+                    local ok,success,data=pcall(function() return rf:InvokeServer("GetExtra") end)
+                    if ok and success and type(data)=="table" and type(data.items)=="table" then bag=data.items end
+                    ready=true
+                end)
+                local untilTime=os.clock()+1.35
+                while not ready and os.clock()<untilTime do task.wait(0.05) end
+            end
+        end
+        for name in pairs(wanted) do
+            local qty
+            if attrs[name] then
+                qty=tonumber(me:GetAttribute(attrs[name]))
+            elseif bag then
+                local id=itemIds[name]
+                local key=id or name:gsub(" ","")
+                qty=tonumber(bag[key])
+                if id and bag[key]==nil and game.PlaceId==LOBBY then qty=0 end
+            end
+            if qty and qty>=0 and qty<1e16 then result[name]=math.floor(qty) end
+        end
+        return result,tonumber(me:GetAttribute("Level"))
+    end
+    local function numberText(n)
+        if n==nil then return "ยังอ่านไม่ได้" end
+        return (string.format("%.0f",n):reverse():gsub("(%d%d%d)","%1,"):reverse():gsub("^,",""))
+    end
+    local function bagField(wanted,fromLobby)
+        local keys={}
+        for k in pairs(wanted) do if safe(k) then table.insert(keys,k) end end
+        table.sort(keys,function(a,b)
+            local x,y=rank[a] or 10,rank[b] or 10
+            return x<y or (x==y and a<b)
+        end)
+        local ok,net,level=pcall(balances,wanted)
+        if not ok then net={} end
+        local out,missing="",false
+        for _,k in ipairs(keys) do
+            if net[k]==nil then missing=true end
+            local name=k=="XP" and (level and "XP (Lv. "..math.floor(level)..")" or "XP (เลเวลปัจจุบัน)") or k
+            local line=name.."  "..numberText(net[k])
+            if #out+#line>960 then out=out.."\n…" break end
+            out=out..(out=="" and "" or "\n")..line
+        end
+        if out=="" then out="ไม่พบรายการรางวัลให้ตรวจยอด" end
+        return {name="ยอดคงเหลือในกระเป๋า"..(fromLobby and " • เมื่อกลับล็อบบี้" or " • หลังจบด่าน"),
+            value=out,inline=false},missing
+    end
+    local pendingPath=prefix.."balance_updates.json"
+    local function hookId()
+        return url and url:match("/webhooks/(%d+)/")
+    end
+    local function pendingUpdates()
+        local p=read(pendingPath)
+        if not p or p.target~=hookId() or type(p.records)~="table" then
+            return {target=hookId(),records={}}
+        end
+        return p
+    end
+    function api.refreshLobby()
+        if not enabled or not httpSend or game.PlaceId~=LOBBY then return end
+        local p=pendingUpdates()
+        if #p.records==0 then return end
+        task.spawn(function()
+            task.wait(0.7)
+            local left={}
+            for _,v in ipairs(p.records) do
+                if not enabled or p.target~=hookId() then return end
+                local age=os.time()-(tonumber(v.at) or 0)
+                if age>=0 and age<2400 and type(v.id)=="string" and v.id:match("^%d+$")
+                    and type(v.embed)=="table" and type(v.keys)=="table" then
+                    local field,missing=bagField(v.keys,true)
+                    if not missing and enabled and p.target==hookId() then
+                        v.embed.fields[#v.embed.fields]=field
+                        local delivery=post(v.embed,v.id)
+                        if delivery~="Delivered" then table.insert(left,v) end
+                        task.wait(0.45)
+                    else table.insert(left,v) end
+                end
+            end
+            if enabled and p.target==hookId() then
+                write(pendingPath,{target=p.target,records=left})
+            end
+        end)
+    end
+    local function details(t)
+        local i=slotOf(t.id)
+        local slot=i and t.slots and t.slots[i]
+        local g=t.tab=="Story" and "Story" or t.tab=="Legend" and "Legend" or "Challenge"
+        local mode=i and ("Half-Hourly "..i.."/5") or t.id=="ChallengeDaily" and "Daily"
+            or t.id=="ChallengeWeekly" and "Weekly"
+        local world=safe(slot and slot.world or t.world) or "Stage"
+        local chapter=tonumber(slot and slot.chapter or t.chapter) or 1
+        local diff=safe(t.difficulty) or "Default"
+        local meter=tonumber(t.meter)
+        local title=g..(mode and (" • "..mode) or "")
+        local info=world.." • Chapter "..chapter.." • "..diff..(meter and (" • "..meter.."%") or "")
+        return title,info,g
+    end
+    function api.record(t,x,s)
+        if t.logged or (t.matchId and t.matchId==stats.last) then t.logged=true return end
+        local ok,items,est,durationSec=pcall(extract,x,s.back)
+        if not ok then items={} est={} durationSec=nil end
+        durationSec=x.timeRead or durationSec
+        for name,n in pairs(x.cards or {}) do
+            if not items[name] or (not x.cardEst[name] and n>items[name]) then
+                items[name]=n est[name]=x.cardEst[name]
+            end
+        end
+        local seconds=durationSec or math.max(0,math.floor((x.ended or os.clock())-x.started+0.5))
+        local title,stage,g=details(t)
+        local won=s.outcome=="win"
+        local automatic=s.outcome=="auto"
+        stats.auto=stats.auto+(automatic and 1 or 0)
+        stats.runs=stats.runs+1
+        stats.wins=stats.wins+(won and 1 or 0)
+        stats.seconds=stats.seconds+seconds
+        stats.approxTime=stats.approxTime or not durationSec
+        stats.counts[g]=(stats.counts[g] or 0)+1
+        stats.last=t.matchId or ""
+        for k,n in pairs(items) do
+            stats.items[k]=(stats.items[k] or 0)+n
+            if est[k] then stats.estimated[k]=true end
+        end
+        stats.status=enabled and "Pending" or "Reports off"
+        t.logged=true
+        write(statsFile,stats)
+        if not enabled then return end
+        local embed={title=(automatic and "🔄 Auto Play • จบรอบ" or won and "✅ Victory" or "❌ Defeat").."  •  "..title,description=stage,
+            color=automatic and 3839472 or won and 4438940 or 15355217,fields={
+                {name="เวลาในดัน",value=(durationSec and "" or "≈ ")..clock(seconds),inline=true},
+                {name="เวลารวมในดัน",value=(stats.approxTime and "≈ " or "")..clock(stats.seconds),inline=true},
+                {name="จำนวนรอบ",value="ทั้งหมด "..stats.runs.." • "..g.." "..stats.counts[g],inline=true},
+                {name="สถิติรวม",value="ชนะ "..stats.wins.."  •  แพ้ "..(stats.runs-stats.wins-stats.auto).."  •  Auto Play "..stats.auto.."  •  คิวรอบที่ "..(tonumber(t.pass) or 1)},
+                {name="รางวัลรอบนี้",value=rewardList(items,est),inline=true},
+                {name="รางวัลสะสมตั้งแต่รีเซ็ต",value=rewardList(stats.items,stats.estimated),inline=true}
+            }}
+        x.pending=true x.sentAt=os.clock()
+        local runId,target=t.matchId,hookId()
+        task.spawn(function()
+            local field,missing=bagField(items,false)
+            table.insert(embed.fields,field)
+            local good,result,msg,delay
+            -- Retry only an explicit rate-limit rejection, never an ambiguous timeout.
+            for attempt=1,3 do
+                if not enabled or hookId()~=target or t.stopped then x.pending=false return end
+                good,result,msg,delay=pcall(post,embed)
+                if not good or not delay or attempt==3 then break end
+                if stats.last==runId then stats.status="Rate limited - retrying" end
+                task.wait(delay+0.25)
+            end
+            if good and missing and msg and enabled and target==hookId() then
+                local updates=pendingUpdates()
+                table.insert(updates.records,{at=os.time(),id=msg,embed=embed,keys=items})
+                while #updates.records>6 do table.remove(updates.records,1) end
+                write(pendingPath,updates)
+            end
+            x.pending=false
+            if stats.last~=runId then return end
+            stats.status=good and result or "Delivery error"
+            local latest=read(statsFile)
+            if latest and latest.last==stats.last then write(statsFile,stats) end
+        end)
+    end
+    return api
+end
+local reports=createReports()
+
+-- Click the center of a live, visible button. Never cache screen coordinates.
+local function press(b)
+    if not b or not b.Parent or not visible(b) or b.Active==false or b.Interactable==false then
+        return false,"Button not ready"
+    end
+    if Input:GetFocusedTextBox() then return false,"Close text input" end
+    local pos,size=b.AbsolutePosition,b.AbsoluteSize
+    local x,y=math.floor(pos.X+size.X/2),math.floor(pos.Y+size.Y/2)
+    local hits=pg:GetGuiObjectsAtPosition(x,y)
+    local hit
+    for _,o in ipairs(hits) do
+        local target=buttonFor(o)
+        if target and visible(target) then hit=target break end
+    end
+    if hit~=b then return false,"Button covered" end
+    local inset=game:GetService("GuiService"):GetGuiInset()
+    local vim=game:GetService("VirtualInputManager")
+    x=x+inset.X y=y+inset.Y
+    vim:SendMouseButtonEvent(x,y,0,true,game,0)
+    task.wait(0.075)
+    vim:SendMouseButtonEvent(x,y,0,false,game,0)
+    return true
+end
+local function readTile(holder)
+    local b=holder:FindFirstChild("Card")
+    if not b or not b:IsA("GuiButton") or not visible(b) then return end
+    local chosen=b:FindFirstChild("Picked")
+    local lock=b:FindFirstChild("Locked")
+    local item={button=b,x=b.AbsolutePosition.X,chosen=chosen and chosen.Visible,
+        locked=lock and lock.Visible or false}
+    for _,o in ipairs(b:GetDescendants()) do
+        local s=textOf(o)
+        if s and visible(o) then
+            local str=plain(s)
+            local n=str:match("^([01])/1$")
+            if n then item.left=tonumber(n) end
+            local ch=str:match("^chapter(%d+)$")
+            if ch then item.chapter=tonumber(ch) end
+            if o.Name=="World" then item.world=str end
+        end
+    end
+    if item.chapter and item.left then return item end
+end
+local function readRow(chapters)
+    local row={}
+    for i=1,5 do
+        local holder=chapters:FindFirstChild("Stage"..i)
+        local tile=holder and readTile(holder)
+        if not tile then return end
+        row[i]=tile
+    end
+    table.sort(row,function(a,b) return a.x<b.x end)
+    for i=2,5 do if row[i].x-row[i-1].x<2 then return end end
+    return row
+end
+local function scan()
+    local s={}
+    for _,o in ipairs(pg:GetDescendants()) do
+        if o.Name:match("^Row_") and o.Parent and o.Parent.Name=="Feed" and o:FindFirstChild("Amount") then
+            s.feed=o.Parent
+        end
+        local raw=textOf(o)
+        if (raw or o:IsA("GuiButton") or o:IsA("ImageLabel") or o.Name=="Chapters")
+            and o:IsA("GuiObject") and visible(o) then
+            if o.Name=="Chapters" and not s.row then s.row=readRow(o) end
+            local r=resultOf(o)
+            if r then s.outcome=r s.anchor=o end
+            local k=normalized(raw or "")
+            local b=buttonFor(o)
+            if raw then
+                local str=plain(raw)
+                local num=str:match("halfhour([1-5]?)challenge%-act%d+")
+                if num then s.slot=tonumber(num) or 1 end
+                if str:match("^[1-4]/4$") then s.members=tonumber(str:sub(1,1)) end
+                if k=="publicparty" then s.public=true end
+                if k=="privateparty" then s.private=true end
+            end
+            if b then
+                local name=normalized(b.Name)
+                if k=="choosestage" or name=="choosestage" then s.choose=b end
+                if k=="returntolobby" or k=="backtolobby" or name=="returntolobby" then s.back=b end
+                if k=="halfhourlychallenge" then s.group=b end
+                if k=="challenge" or k=="challenges" then s.tab=b end
+                if k=="createroom" then s.create=b end
+                if name=="lock" and (k=="private" or k=="public") then s.lock=b end
+                if k=="start" then s.start=b end
+            end
+        end
+    end
+    return s
+end
+
+-- Result -> Choose Stage -> first available card -> Create Room -> Private -> Start.
+-- A ticket travels with the queue when Roblox loads another battle place.
+local function watchBattle(t)
+    if not t or t.phase~="out" then return end
+    if not t.single and (type(t.reset)~="number" or not slotOf(t.id) or type(t.slots)~="table" or #t.slots~=5) then return end
+    if t.place~=game.PlaceId and game.PlaceId~=115064673448500 then return end
+    local id=battleGui
+    local ready,note=enterBattle(t)
+    if not ready then return end
+    local ui=Instance.new("ScreenGui")
+    ui.Name=id ui.ResetOnSpawn=false ui.DisplayOrder=250 ui.Parent=pg
+    local stop=Instance.new("TextButton")
+    stop.Size=UDim2.fromOffset(378,34) stop.Position=UDim2.new(1,-395,0,8)
+    stop.BackgroundColor3=Color3.fromRGB(50,53,59) stop.TextColor3=Color3.fromRGB(255,161,97)
+    stop.Font=Enum.Font.GothamBold stop.TextSize=12 stop.Parent=ui
+    Instance.new("UICorner",stop).CornerRadius=UDim.new(0,6)
+    local function show(msg) stop.Text=(note or (t.single and "Queue" or "x5")).."  /  "..msg.."  /  Stop" end
+    local state="result"
+    local sample=reports.newSample()
+    local current=slotOf(t.id)
+    local desired,stable,stableAt
+    local touched={}
+    local function setState(new,msg)
+        state=new stable=nil stableAt=nil
+        show(msg)
+    end
+    local function save()
+        t.time=workspace:GetServerTimeNow()
+        assert(putTicket(t),"Could not save progress")
+    end
+    stop.Activated:Connect(function()
+        t.stopped=true t.autoExecute=false t.once=nil t.phase="return" putTicket(t)
+        ui:Destroy()
+    end)
+    local function clickOnce(key,b)
+        if not ui.Parent or touched[key] then return false end
+        local ok,why=press(b)
+        if not ok then show(why.." - "..key) return false end
+        touched[key]=true
+        return ui.Parent~=nil
+    end
+    local function steady(key)
+        if stable~=key then stable=key stableAt=os.clock() return false end
+        return os.clock()-stableAt>=0.85
+    end
+    local function nextSlot()
+        for i,entry in ipairs(t.slots) do
+            if not entry.done and not entry.locked then return i end
+        end
+    end
+    local function selectAvailable(row)
+        if not row then return end
+        local candidate
+        for i,tile in ipairs(row) do
+            local expected=t.slots[i]
+            if tile.chapter~=expected.chapter or (tile.world and tile.world~=plain(expected.world)) then
+                return nil,"Waiting for matching chapters"
+            end
+            if tile.left==1 and not tile.locked and not expected.done and not expected.locked then
+                candidate=candidate or i
+            end
+        end
+        return candidate
+    end
+    local function resumeMatch()
+        current=desired
+        sample=reports.newSample(sample)
+        desired=nil touched={}
+        setState("result","Slot "..current.." of 5 - waiting for result")
+    end
+    -- Reporting has its own lifecycle. Navigation still needs confirmed controls.
+    local function nextReplay()
+        local last=sample
+        sample=reports.newSample(last,last.ended or os.clock())
+        t.logged=false t.matchId=Http:GenerateGUID(false)
+        t.phase="out" t.result=nil
+        touched={}
+        local _,on,totals=reports.state()
+        setState("result","Auto Play #"..totals.runs.." / "..(on and totals.status or "Reports off"))
+        sample.lastStatus=totals.status
+        save()
+    end
+    -- The lobby supplies real expiry timestamps from ChallengeTarget. A reset
+    -- only arms the switch. It never counts as evidence that the fight ended.
+    local function resetDue()
+        return type(t.nextReset)=="number" and workspace:GetServerTimeNow()>=t.nextReset
+    end
+    local function leaveForChallenge(s)
+        if not ui.Parent or t.stopped or state~="switch" then return end
+        if sample.pending and os.clock()-sample.sentAt<4 then
+            show("Challenge next - sending report")
+            return
+        end
+        if s.back then
+            if clickOnce("Return to Lobby",s.back) then
+                setState("departing","Challenge next - returning")
+            end
+            return
+        end
+        -- Auto Play has no results screen. Only travel after recording this
+        -- round, never on a timer tick, and never start a second transfer.
+        if os.clock()-sample.ended<2.4 and t.result~="auto" then return end
+        t.fastReturn=true
+        save()
+        setState("departing","Challenge next - returning")
+        local ok=pcall(function() Teleport:Teleport(LOBBY,me) end)
+        if not ok and ui.Parent then show("Travel failed - return to lobby manually") end
+    end
+    local failure=Teleport.TeleportInitFailed:Connect(function(player)
+        if player==me and state=="departing" and ui.Parent then
+            show("Travel failed - return to lobby manually")
+        end
+    end)
+    ui.Destroying:Connect(function() failure:Disconnect() end)
+    local function reportRound(s)
+        local x=sample
+        if s.feed then
+            x.feed=s.feed
+            if not pg:FindFirstChild("RewardFeed") then pcall(reports.poll,x) end
+        end
+        local stamp=os.clock()
+        if s.outcome or s.back or s.choose then x.lastPanel=stamp end
+        if t.logged then
+            if not (s.outcome or s.back or s.choose or s.row or s.private or s.public) and
+                stamp-(x.lastPanel or x.ended or x.started)>=1 and
+                stamp-(x.changed or x.ended or x.started)>=0.85 then
+                nextReplay()
+            end
+            return
+        end
+        if x.lastStatus and not x.ended then
+            local _,on,totals=reports.state()
+            if on and totals.status~=x.lastStatus then
+                x.lastStatus=totals.status
+                show("Auto Play #"..totals.runs.." / "..totals.status)
+            end
+        end
+        local burst=reports.burst(x,stamp)
+        if s.outcome then
+            x.outcome=s.outcome
+            x.ended=x.ended or burst or stamp
+            if s.anchor and not x.timeRead then
+                local ok,items,est,sec=pcall(reports.extract,x,s.anchor)
+                if ok then
+                    x.cards=items x.cardEst=est
+                    if sec and sec>0 then x.timeRead=sec end
+                end
+            end
+        elseif burst and not x.ended then
+            x.ended=burst
+            show("Auto Play - reading rewards")
+        end
+        if not x.ended then
+            if resetDue() and not x.notified then
+                x.notified=true
+                show("Challenge ready - finish this round")
+            end
+            return
+        end
+        if x.switch==nil then x.switch=resetDue() end
+        -- Finish the staggered reward animation even if the GUI has closed.
+        if stamp-x.ended<1.9 or (x.changed and stamp-x.changed<0.85 and stamp-x.ended<6) then return end
+        local outcome=x.outcome or "auto"
+        local ok=pcall(reports.record,t,x,{outcome=outcome,back=s.back or s.anchor})
+        if not ok then
+            warn("[Incursion] Could not prepare report. Retrying.")
+            return
+        end
+        if t.logged then
+            if x.switch or (outcome=="auto" and t.promoted and t.tab=="Challenge") then
+                t.phase="return" t.result=outcome
+                if not t.single and current and outcome=="win" then t.slots[current].done=true end
+                save()
+                setState("switch","Challenge next - round complete")
+                return
+            end
+            save()
+            local _,on,totals=reports.state()
+            show((outcome=="auto" and "Auto Play" or "Result").." #"..totals.runs..(on and " / "..totals.status or ""))
+            if outcome=="auto" then nextReplay() end
+        end
+    end
+    local function update(s)
+        local now=workspace:GetServerTimeNow()
+        if state=="departing" then return end
+        if state=="switch" then leaveForChallenge(s) return end
+        if state=="result" or state=="returning" then
+            if not t.single and s.slot and s.slot~=current then show("Different match - check stage") stable=nil return end
+            reportRound(s)
+            if state=="switch" then leaveForChallenge(s) return end
+            if state=="returning" then return end
+            if not (s.outcome and s.back) then stable=nil return end
+            if not steady(s.outcome..(current or t.id)) or not t.logged then return end
+            if sample.pending and os.clock()-sample.sentAt<4 then
+                show("Sending Discord report...") return
+            end
+            if not ui.Parent then return end
+            if t.single then
+                t.result=s.outcome t.phase="return"
+                save()
+                if clickOnce("Return to Lobby",s.back) then
+                    setState("returning",s.outcome=="win" and "Won - next in queue" or "Defeat - retrying")
+                end
+                return
+            end
+            if s.outcome=="win" then t.slots[current].done=true end
+            t.result=s.outcome
+            local nextIndex=nextSlot()
+            if not nextIndex or now>=t.reset-3 then
+                t.phase="return" save()
+                if clickOnce("Return to Lobby",s.back) then
+                    setState("returning","Returning to lobby")
+                end
+            elseif s.choose then
+                save()
+                if clickOnce("Choose Stage",s.choose) then setState("pick","Opening Half-Hourly Challenge") end
+            else show("Waiting for Choose Stage") end
+            return
+        end
+        if state=="returning" then return end
+        if now>=t.reset-3 then
+            if s.back and s.outcome then
+                t.phase="return" save()
+                if clickOnce("Return to Lobby",s.back) then setState("returning","New window - returning") end
+            else show("Window changed - return to lobby") end
+            return
+        end
+        if state=="pick" then
+            if not s.row then
+                stable=nil
+                if s.group then clickOnce("Half-Hourly",s.group)
+                elseif s.tab and not s.back then clickOnce("Challenges",s.tab) end
+                return
+            end
+            local i,reason=selectAvailable(s.row)
+            if not i then
+                stable=nil show(reason or "Waiting for a 1/1 card")
+                return
+            end
+            if not steady("tile"..i) then return end
+            -- Carry forward exhausted slots seen on the game's latest chooser.
+            for n,tile in ipairs(s.row) do
+                if tile.left==0 then t.slots[n].done=true end
+                if tile.locked then t.slots[n].locked=true end
+            end
+            desired=i
+            local entry=t.slots[i]
+            t.id=half[i] t.place=entry.place t.phase="out" t.result=nil
+            t.logged=false t.matchId=Http:GenerateGUID(false)
+            save()
+            if clickOnce("Chapter",s.row[i].button) then
+                setState("confirm","Slot "..i.." - Chapter "..entry.chapter)
+            end
+            return
+        end
+        if state=="confirm" and s.row and not (s.public or s.private) then
+            local tile=s.row[desired]
+            if selectAvailable(s.row)~=desired or not tile.chosen then
+                stable=nil show("Waiting for selected 1/1 card") return
+            end
+            if s.create and steady("create") and clickOnce("Create Room",s.create) then
+                setState("party","Waiting for private room")
+            end
+            return
+        end
+        if s.public or s.private then
+            if s.public then
+                stable=nil show("Switching to Private Party")
+                if s.lock then clickOnce("Private Party",s.lock) end
+                return
+            end
+            if s.members~=1 then stable=nil show("Waiting for private solo room 1/4") return end
+            if s.start and steady("solo") and clickOnce("Start",s.start) then
+                setState("loading","Starting slot "..desired)
+            end
+            return
+        end
+        -- Some places begin loading directly after Create Room.
+        if not s.row and not s.back and not s.outcome and steady("transition") then resumeMatch() end
+    end
+    show(t.single and (t.summary or "Waiting for result") or "Slot "..current.." of 5 - waiting for result")
+    task.spawn(function()
+        local scanAt,lastScan=0,-1
+        while ui.Parent and state~="departing" do
+            local watching=state=="result" or state=="returning"
+            task.wait(watching and 0.16 or 0.45)
+            if not ui.Parent then break end
+            if watching then pcall(reports.poll,sample) end
+            local ok,err=pcall(function()
+                local stamp=os.clock()
+                if not watching or stamp>=scanAt or (sample.changed and sample.changed>lastScan) then
+                    lastScan=stamp
+                    local recent=sample.changed and stamp-sample.changed<3
+                    scanAt=stamp+((recent or sample.ended) and 0.25 or 0.62)
+                    update(scan())
+                end
+            end)
+            if not ok then
+                warn("[Incursion] "..tostring(err))
+                show("Waiting for UI - retrying")
+                task.wait(0.8)
+            end
+        end
+    end)
+end
+if game.PlaceId~=LOBBY then watchBattle(ticket) return end
+local resumeRound=ticket and not ticket.custom and not ticket.stopped and
+    (ticket.phase=="return" or (ticket.battleSeen and not ticket.single))
+local function child(obj, key)
+    local found = obj:WaitForChild(key, 15)
+    assert(found, "Incursion - missing "..obj.Name.."/"..key)
+    return found
+end
+local stages = child(RS, "Stages")
+local config = require(child(stages,"Config"))
+local progressRF = child(child(stages,"Remotes"),"GetProgress")
+local requestRF = child(child(child(RS,"LobbyUI"),"Remotes"),"Request")
+local party = child(child(RS,"Party"),"Remotes")
+local action = child(party,"Action")
+local partyEvent = child(party,"State")
+if pg:FindFirstChild(guiName) then return end
+if arrival then
+    ticket=readTicket()
+    if not ticket or ticket.once~=arrival or ticket.stopped then return end
+end
+if ticket then putTicket(nil) end
+
+-- Build the catalog from the lobby's own current stage configuration.
+local catalog, sequence, diffs = {}, {}, {}
+local titles = {HalfHour="Half-hour 1",HalfHour2="Half-hour 2",HalfHour3="Half-hour 3",
+    HalfHour4="Half-hour 4  /  Stats",HalfHour5="Half-hour 5  /  Rerolls",Daily="Daily",Weekly="Weekly"}
+for _,d in ipairs(config.Difficulties) do table.insert(diffs,d.id) end
+local function addMap(m)
+    if not m or catalog[m.id] then return end
+    if m.challenge and not config.Challenges[m.challenge] then return end
+    catalog[m.id]=m
+    table.insert(sequence,m.id)
+
+end
+for _,id in ipairs({"ChallengeWeekly","ChallengeDaily","ChallengeHalfHour5","ChallengeHalfHour4",
+    "ChallengeHalfHour3","ChallengeHalfHour2","ChallengeHalfHour"}) do addMap(config.MapById[id]) end
+for _,tabId in ipairs({"Challenge","Legend","Story"}) do
+    local tab = config.TabById[tabId]
+    if tab and not tab.comingSoon then
+        for _,m in ipairs(tab.maps) do addMap(m) end
+    end
+end
+assert(#sequence>0 and #diffs>0,"Incursion - empty stage catalog")
+local function title(m)
+    return titles[m.challenge] or m.name
+end
+local function challengeDiff(key)
+    return config.ChallengeDifficultyFor(key)
+end
+local function keyOf(j)
+    return j.id.."|"..j.chapter.."|"..j.diff
+end
+local function clean(raw)
+    raw=type(raw)=="table" and raw or {}
+    local p={order={},targets={},half=raw.half~=false,resume=raw.resume==true,loop=raw.loop==true,
+        groups={},enabled={},runs={Story={},Legend={}},schema=2}
+    local used={}
+    local legacyHalf=raw.schema~=2 and p.half
+    local function group(k)
+        if (k=="Challenge" or k=="Story" or k=="Legend") and not used[k] then
+            used[k]=true
+            table.insert(p.groups,k)
+            p.enabled[k]=not (type(raw.enabled)=="table" and raw.enabled[k]==false)
+        end
+    end
+    if type(raw.groups)=="table" then for _,k in ipairs(raw.groups) do group(k) end end
+    group("Challenge") group("Story") group("Legend")
+    local function add(g,j)
+        if type(j)~="table" then return end
+        local m=catalog[j.id]
+        local ch=tonumber(j.chapter)
+        if not m or m.tab.id~=g or not ch or ch%1~=0 or ch<0 or ch>m.chapters then return end
+        local diff=j.diff or diffs[1]
+        if not config.DifficultyById[diff] then return end
+        local v={id=j.id,chapter=ch,diff=diff,meter=config.MeterFor(g,tonumber(j.meter))}
+        local key=keyOf(v)
+        if not used[key] then table.insert(p.runs[g],v) used[key]=true end
+    end
+    local function insert(id)
+        local m=catalog[id]
+        if not m or p.targets[id] then return end
+        local t=type(raw.targets)=="table" and raw.targets[id]
+        t=type(t)=="table" and t or {}
+        if m.challenge then
+            p.targets[id]={on=not legacyHalf and t.on==true}
+            table.insert(p.order,id)
+        elseif raw.schema~=2 and not p.half and t.on==true then
+            add(m.tab.id,{id=id,chapter=t.chapter or 1,diff=t.diff,meter=t.meter})
+        end
+    end
+    -- Older x5 profiles kept unused targets. Do not activate those on migration.
+    if not legacyHalf and type(raw.order)=="table" then
+        for _,id in ipairs(raw.order) do insert(id) end
+    end
+    for _,id in ipairs(half) do insert(id) end
+    for _,id in ipairs(sequence) do insert(id) end
+    if type(raw.runs)=="table" then
+        for _,g in ipairs({"Story","Legend"}) do
+            if type(raw.runs[g])=="table" then for _,j in ipairs(raw.runs[g]) do add(g,j) end end
+        end
+    end
+    return p
+end
+
+-- Two alternating JSON snapshots, per account. Never use a profile name as a path.
+local db={version=1,rev=0,profiles={},autosave=true,autoload="",autoExecute=false}
+local storageNote="Session only  /  File API unavailable"
+local function validName(s)
+    return type(s)=="string" and #s>0 and #s<=80 and not s:find("%c") and s:find("%S")
+end
+local function decode(s)
+    local tab=Http:JSONDecode(s)
+    assert(type(tab)=="table" and tab.version==1 and type(tab.profiles)=="table"
+        and type(tab.rev)=="number" and tab.rev>=1 and tab.rev%1==0)
+    local checked={}
+    for name,p in pairs(tab.profiles) do
+        assert(validName(name) and type(p)=="table" and type(p.targets)=="table" and type(p.order)=="table")
+        checked[name]=clean(p)
+    end
+    tab.profiles=checked
+    tab.autoload=checked[tab.autoload] and tab.autoload or ""
+    tab.autosave=tab.autosave==true
+    tab.autoExecute=tab.autoExecute==true
+    return tab
+end
+if disk then
+    local broken=false
+    for i=0,1 do
+        local path=prefix..i..".json"
+        local ok,found=pcall(isfile,path)
+        if not ok then broken=true
+        elseif found then
+            local good,data=pcall(function() return decode(readfile(path)) end)
+            if good and data.rev>db.rev then db=data elseif not good then broken=true end
+        end
+    end
+    if broken and db.rev==0 then
+        disk=false storageNote="Unreadable config  /  Session only"
+    elseif broken then storageNote="Recovered last valid snapshot"
+    else storageNote="Local JSON  /  "..tostring(me.UserId) end
+end
+local function persist()
+    if not disk then return false end
+    local nextRev=db.rev+1
+    local path=prefix..(nextRev%2)..".json"
+    db.rev=nextRev
+    local ok=pcall(function()
+        local blob=Http:JSONEncode(db)
+        writefile(path,blob)
+        local saved=readfile(path)
+        assert(saved==blob and decode(saved).rev==nextRev)
+    end)
+    if not ok then
+        db.rev=nextRev-1
+        storageNote="Write failed  /  Check file permissions"
+    else storageNote="Saved locally  /  Revision "..nextRev end
+    return ok
+end
+local function autoAvailable()
+    return disk and queueNext~=nil
+end
+local function autoStatus()
+    if not disk then return "Auto Execute needs file access" end
+    if not queueNext then return "Teleport queue unavailable - use native AutoExec" end
+    if db.autoExecute then return "Armed for Auto Join  /  This game only" end
+    return "Off  /  Run this file on each place load"
+end
+local active=db.autoload
+if resumeRound then
+    active=(type(ticket.profile)=="string" and db.profiles[ticket.profile] and ticket.profile) or ""
+end
+local profile=clean(resumeRound and ticket.settings or db.profiles[active])
+local finished,resultsByWindow={},{}
+-- Carry expiry timestamps, not a permanent change to the user's priority.
+local rotation=resumeRound and type(ticket.rotation)=="table" and ticket.rotation or {}
+local queuePass=resumeRound and tonumber(ticket.pass) or 1
+if resumeRound then
+    if type(ticket.finished)=="table" then finished=ticket.finished end
+    if type(ticket.resultsByWindow)=="table" then resultsByWindow=ticket.resultsByWindow end
+    if ticket.single then
+        if ticket.result=="win" then
+            if ticket.key then finished[ticket.key]=true
+            else resultsByWindow[ticket.id]=ticket.window end
+        end
+    elseif type(ticket.slots)=="table" then
+        for i,entry in ipairs(ticket.slots) do
+            if half[i] and entry.done then resultsByWindow[half[i]]=ticket.window end
+        end
+    end
+end
+local selected=active
+local function names()
+    local list={}
+    for name in pairs(db.profiles) do table.insert(list,name) end
+    table.sort(list)
+    return list
+end
+if selected=="" then selected=names()[1] or "" end
+local dirty=resumeRound and ticket.dirty==true or false
+local function saveActive()
+    if active=="" then return end
+    db.profiles[active]=clean(profile)
+    dirty=not persist() and disk
+end
+local function changed()
+    dirty=true
+    if db.autosave and active~="" then saveActive() end
+end
+
+-- A preview is read-only. Challenge reward windows and unlocks use server time.
+local function now() return workspace:GetServerTimeNow() end
+local function inspect(id,progress,cs,time,job)
+    local m,t=catalog[id],job or profile.targets[id]
+    local map,ch=m,t.chapter
+    local row={id=id,tab=m.tab.id,chapter=ch,diff=t.diff,meter=t.meter}
+    if m.challenge then
+        local k=m.challenge
+        row.diff=challengeDiff(k)
+        row.chapter=1
+        row.meter=nil
+        local window,expires
+        map,ch,window,expires=config.ChallengeTarget(k,time)
+        if not map or not ch or not expires then row.reason="No target" return row end
+        row.expires=expires row.window=window row.place=config.PlaceFor(map,ch)
+        row.world=map.name row.act=ch
+        row.info=map.name.."  /  Ch. "..ch.."  /  "..row.diff
+        local mark=cs and cs[k]
+        if not cs then row.reason="No data" return row end
+        if resultsByWindow[id]==window or (mark and mark.window==window and (tonumber(mark.used) or 0)>=config.Challenges[k].tries) then
+            row.reason="Claimed" return row
+        end
+        if expires-time<12 then row.reason="Resetting" return row end
+    else
+        if ch==0 then
+            local record=progress.maps[id]
+            ch=math.floor(tonumber(record and record.cleared) or 0)+1
+            if ch>m.chapters then row.reason="Cleared" return row end
+            row.chapter=ch
+        end
+        row.info=m.tab.id.."  /  Ch. "..ch.."  /  "..row.diff.."  /  "..row.meter.."%"
+    end
+    if not config.ChapterUnlocked(map,ch,progress.maps,progress.unlockAll==true) then
+        row.reason="Locked"
+    elseif (m.tab.unlockLevel or 0)>(me:GetAttribute("Level") or 1) then
+        row.reason="Level"
+    end
+    return row
+end
+-- The UI and the dispatcher use the same ordered list. A half-hour block is atomic.
+local function orderFor(group)
+    if group~="Challenge" then return profile.runs[group] end
+    local items={}
+    for _,id in ipairs(profile.order) do
+        if slotOf(id) and profile.half then
+            if id==half[1] then table.insert(items,{id=id,block=true}) end
+        elseif profile.targets[id].on then table.insert(items,{id=id}) end
+    end
+    return items
+end
+local function plan(progress,cs,time)
+    local rows,done,reset={},0,nil
+    for _,id in ipairs(profile.order) do
+        local r=inspect(id,progress,cs,time)
+        rows[id]=r
+        if slotOf(id) then
+            if r.reason=="Claimed" then done=done+1 end
+            if r.expires then reset=math.min(reset or r.expires,r.expires) end
+        end
+    end
+    local first,waitFor,repeatPick
+    local schedule={times={}}
+    local promoted
+    local function consider(r)
+        if not r then return end
+        if r.expires then
+            -- consider() visits only enabled jobs, in the user's challenge order.
+            local before=tonumber(rotation[r.id])
+            local due=before and before<=time
+            schedule.nextReset=math.min(schedule.nextReset or r.expires,r.expires)
+            schedule.times[r.id]=r.expires
+            if due and (not r.reason or r.reason=="No data") then
+                -- Keep the priority until all eligible slots in this window finish.
+                schedule.times[r.id]=before
+                if r.reason=="No data" then schedule.needState=true
+                elseif not promoted then promoted=r end
+            end
+            local remaining=math.max(3,r.expires-time+1)
+            if r.reason~="Claimed" then remaining=math.min(remaining,60) end
+            waitFor=math.min(waitFor or remaining,remaining)
+        end
+        if not r.reason and not first then first=r end
+    end
+    for _,g in ipairs(profile.groups) do
+        if profile.enabled[g] then
+            for _,job in ipairs(orderFor(g)) do
+                if job.block then
+                    for _,id in ipairs(half) do consider(rows[id]) end
+                elseif g=="Challenge" then consider(rows[job.id])
+                else
+                    local r=inspect(job.id,progress,cs,time,job)
+                    r.key=keyOf(job)
+                    rows[r.key]=r
+                    if finished[r.key] then
+                        if not r.reason and not repeatPick then repeatPick=r end
+                    else consider(r) end
+                end
+            end
+        end
+    end
+    if promoted then first=promoted first.promoted=true end
+    if not first and profile.loop and repeatPick then
+        first=repeatPick
+        first.newPass=true
+    end
+    return rows,first,waitFor or 60,done,reset,schedule
+end
+
+local function sameRoom(room,pick,allowPublic)
+    if type(room)~="table" or room.leaderId~=me.UserId or (not allowPublic and room.private~=true)
+        or room.starting or type(room.members)~="table" or #room.members~=1
+        or room.members[1].userId~=me.UserId then return false end
+    local s=room.selection
+    return s and s.map==pick.id and tonumber(s.chapter)==pick.chapter and s.difficulty==pick.diff
+        and (not pick.meter or (tonumber(s.meter) or 100)==pick.meter)
+end
+
+local gui=Instance.new("ScreenGui")
+gui.Name=guiName
+gui.ResetOnSpawn=false
+gui.DisplayOrder=250
+gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+gui.Parent=pg
+local stopper=Instance.new("BindableEvent")
+stopper.Name="Unload"
+stopper.Parent=gui
+local links={}
+local function listen(sig,fn)
+    local conn=sig:Connect(fn)
+    table.insert(links,conn)
+    return conn
+end
+local live,running,busy=true,false,false
+local revision,flight=0,0
+local results={}
+local message="Set your order in Priority. Check previews the next stage."
+local completed,deadline=nil,nil
+local ownsTicket=false
+local function cancelTrip()
+    if ownsTicket then putTicket(nil) ownsTicket=false end
+end
+local rendering=function() end
+local function report(s)
+    message=tostring(s)
+    if live then rendering() end
+end
+local function pause(s)
+    cancelTrip()
+    completed=nil deadline=nil
+    running=false
+    revision=revision+1
+    results={}
+    report(s or "Stopped. Existing rooms are left unchanged.")
+end
+local function close()
+    if not live then return end
+    cancelTrip()
+    live=false
+    running=false
+    for _,c in ipairs(links) do c:Disconnect() end
+    if gui.Parent then gui:Destroy() end
+end
+listen(stopper.Event,close)
+listen(gui.Destroying,function()
+    live=false running=false
+    for _,c in ipairs(links) do c:Disconnect() end
+end)
+local function recount()
+    local count,challenge=0,false
+    for _,g in ipairs(profile.groups) do
+        if profile.enabled[g] then
+            for _,j in ipairs(orderFor(g)) do
+                count=count+(j.block and 5 or 1)
+                if g=="Challenge" then challenge=true end
+            end
+        end
+    end
+    return count,challenge
+end
+local function rejoin()
+    local card=pg:FindFirstChild("StageRejoinCard")
+    return card and card.Enabled
+end
+-- The game may offer to rejoin a new Auto Play run after fast travel.
+-- Only dismiss the specific StayInLobby prompt for our own recent return.
+local function resolveReturn(current)
+    local returning=resumeRound and ticket.fastReturn==true and now()-ticket.time<120
+    if not returning then return not rejoin() end
+    if not rejoin() and type(me:GetAttribute("StageRejoin"))~="string" then return true end
+    local deadline=os.clock()+12
+    local pressed=false
+    while current() and os.clock()<deadline do
+        local card=pg:FindFirstChild("StageRejoinCard")
+        if card and card.Enabled then
+            if not pressed then
+                local stay=card:FindFirstChild("StayInLobby",true)
+                if stay and stay:IsA("GuiButton") and visible(stay) then
+                    -- Let the game's popup finish its entrance animation.
+                    -- Our window normally draws above the rejoin card.
+                    local order=gui.DisplayOrder
+                    gui.DisplayOrder=math.min(order,math.max(0,card.DisplayOrder-1))
+                    task.wait(0.35)
+                    local good,hit=pcall(function()
+                        if current() and card.Parent and card.Enabled then return press(stay) end
+                    end)
+                    if gui.Parent then gui.DisplayOrder=order end
+                    pressed=good and hit==true
+                end
+            end
+        elseif pressed or type(me:GetAttribute("StageRejoin"))~="string" then
+            return true
+        end
+        task.wait(0.2)
+    end
+    return false
+end
+local function getParty()
+    local ok,data=action:InvokeServer("GetState")
+    assert(ok and type(data)=="table","Cannot verify party state")
+    return data.party
+end
+local roomSerial=0
+listen(partyEvent.OnClientEvent,function() roomSerial=roomSerial+1 end)
+local function describe(pick)
+    return title(catalog[pick.id]).."  /  "..(pick.info or pick.diff)
+end
+local function tickQueue(token,preview)
+    local function current()
+        return live and gui.Parent==pg and token==revision and (preview or running)
+    end
+    if not current() then return end
+    local count,hasChallenge=recount()
+    if not preview and not disk then pause("Queue needs shared file access.") return end
+    if not preview and db.autoExecute and not autoAvailable() then
+        pause("Auto Execute unavailable. Turn it off in Config for manual mode.") return
+    end
+    if not preview and count==0 then pause("Select at least one dungeon first.") return end
+    if not preview and not resolveReturn(current) then
+        if current() then pause("Resolve the game's Rejoin prompt first.") end
+        return
+    end
+    report("Reading progress and challenge windows...")
+    local progress=progressRF:InvokeServer()
+    if not current() then return end
+    assert(type(progress)=="table" and type(progress.maps)=="table","Progress unavailable")
+    local cs
+    if preview or hasChallenge then
+        local success,ok,state=pcall(function() return requestRF:InvokeServer("ChallengeState") end)
+        if not current() then return end
+        if success and ok and type(state)=="table" then cs=state end
+    end
+    local rows,pick,delay,done,reset,schedule=plan(progress,cs,now())
+    completed,deadline=done,reset
+    results=rows
+    if preview then
+        report(pick and ("Next  /  "..describe(pick)) or
+            (count>0 and "No eligible stage. See Priority for details." or "Select a dungeon first."))
+        return
+    end
+    rotation=schedule.times
+    if schedule.needState then
+        report("Challenge reset - waiting for server data.")
+        return 3
+    end
+    if not pick then
+        if hasChallenge then
+            if not cs then report("Challenge data unavailable. Checking again in 15s.") return 15 end
+            report(profile.half and done==5 and "5/5 claimed. Queue clear. Waiting for reset." or "Waiting for the next eligible challenge.")
+            return delay
+        end
+        local locked=false
+        for _,r in pairs(rows) do if r.key and not finished[r.key] and r.reason then locked=true end end
+        running=false revision=revision+1
+        report(locked and "Finished eligible stages. Check locked chapters." or "Queue complete. Auto Join is off.")
+        return
+    end
+    report((pick.promoted and "Challenge reset  /  " or "Next  /  ")..describe(pick))
+    task.wait(2)
+    if not current() then return end
+    local existing=getParty()
+    local serial=roomSerial
+    task.wait(0.45)
+    if not current() then return end
+    local resolved=resolveReturn(current)
+    if not current() then return end
+    if existing or serial~=roomSerial or not resolved then
+        pause("Party or Rejoin prompt detected. No changes made.") return
+    end
+    if schedule.nextReset and now()>=schedule.nextReset then
+        report("Challenge reset - refreshing the queue.")
+        return 0.25
+    end
+    if pick.expires and pick.expires-now()<8 then
+        report("Challenge is rotating. Checking again after reset.")
+        return math.max(3,pick.expires-now()+1)
+    end
+    report("Creating private room  /  "..title(catalog[pick.id]))
+    local ok,why=action:InvokeServer("Create",pick.tab,pick.id,pick.chapter,pick.diff,true,pick.meter)
+    if not current() then return end
+    if not ok then pause("Create failed  /  "..tostring(why or "Check party or unlocks")) return end
+    task.wait(0.85)
+    if not current() then return end
+    local own=getParty()
+    if not current() then return end
+    if sameRoom(own,pick,true) and own.private==false then
+        local roomId,priorSerial=own.id,roomSerial
+        report("Public Party detected. Switching to Private...")
+        task.wait(0.45)
+        if not current() then return end
+        if priorSerial~=roomSerial then pause("Party changed. Start cancelled.") return end
+        local changed,err=action:InvokeServer("SetPrivate",true)
+        if not current() then return end
+        if not changed then pause("Private failed  /  "..tostring(err or "Check party")) return end
+        task.wait(0.65)
+        if not current() then return end
+        own=getParty()
+        if not current() then return end
+        if not own or own.id~=roomId then pause("Party changed. Start cancelled.") return end
+    end
+    if not sameRoom(own,pick) then pause("Room differs from selection or is not solo. Start manually.") return end
+    serial=roomSerial
+    task.wait(0.45)
+    if not current() then return end
+    if serial~=roomSerial or rejoin() or (pick.expires and now()>=pick.expires-3) then
+        pause("Room or challenge changed. Check it before starting.") return
+    end
+    if pick.newPass then finished={} queuePass=queuePass+1 end
+    local trip={universe=game.GameId,user=me.UserId,phase="out",time=now(),
+        rotation=rotation,nextReset=schedule.nextReset,promoted=pick.promoted,
+        matchId=Http:GenerateGUID(false),pass=queuePass,world=pick.world or catalog[pick.id].name,
+        chapter=pick.act or pick.chapter,difficulty=pick.diff,meter=pick.meter,
+        place=pick.place or config.PlaceFor(catalog[pick.id],pick.chapter),
+        id=pick.id,window=pick.window or 0,profile=active,settings=clean(profile),
+        key=pick.key,finished=finished,dirty=dirty,tab=pick.tab,resultsByWindow=resultsByWindow}
+    if profile.half and slotOf(pick.id) then
+        trip.slots={} trip.reset=pick.expires
+        for i,id in ipairs(half) do
+            local row=rows[id]
+            if not row or not row.act or not row.world or row.window~=pick.window then
+                pause("Window data changed. Check the five challenges.") return
+            end
+            trip.slots[i]={chapter=row.act,world=row.world,place=row.place,done=row.reason=="Claimed",
+                locked=row.reason=="Locked" or row.reason=="Level"}
+        end
+    else
+        trip.single=true
+        trip.summary=pick.tab.."  /  "..title(catalog[pick.id])..(pick.key and "  /  Ch. "..pick.chapter or "")
+    end
+    ownsTicket=true
+    if db.autoExecute then
+        local sent,note=armNext(trip)
+        if not sent then pause("Auto Execute failed  /  "..note) return end
+    elseif not putTicket(trip) then
+        pause("File access needed for the queue. Room left open.") return
+    end
+
+    if not current() then cancelTrip() return end
+    report("Starting  /  "..describe(pick))
+    local started,reason=action:InvokeServer("Start")
+    if not current() then return end
+    if not started then pause("Start failed  /  "..tostring(reason or "Check the room")) return end
+    report(db.autoExecute and "Auto Execute queued. Waiting for teleport..." or "Start accepted. Waiting for teleport...")
+    task.delay(35,function()
+        if current() then pause("Still in lobby. Check the room. No duplicate start sent.") end
+    end)
+end
+local runCheck
+runCheck=function(preview)
+    if not live or busy or (not preview and not running) then return end
+    busy=true
+    flight=flight+1
+    local requestId,token=flight,revision
+    task.delay(22,function()
+        if live and busy and flight==requestId and token==revision then
+            pause("Request timed out. Waiting for the previous call to finish.")
+        end
+    end)
+    task.spawn(function()
+        local success,delay=pcall(tickQueue,token,preview)
+        busy=false
+        if not live then return end
+        if token==revision then
+            if not success then
+                warn("[Incursion] "..tostring(delay))
+                pause("Check failed  /  "..tostring(delay):sub(-78))
+            elseif type(delay)=="number" and running then
+                task.delay(delay,function()
+                    if live and running and revision==token then runCheck(false) end
+                end)
+            end
+        end
+        rendering()
+    end)
+end
+local function toggleRun()
+    if running then pause() return end
+    if busy then report("Waiting for the previous server request.") return end
+    revision=revision+1
+    finished={} queuePass=1 rotation={}
+    running=true
+    runCheck(false)
+end
+listen(Teleport.TeleportInitFailed,function(who)
+    if who==me and running then pause("Teleport failed. Check the room before retrying.") end
+end)
+local function edit(fn)
+    if running or busy then report("Stop Auto Join and wait for Check before editing.") return end
+    revision=revision+1
+    fn()
+    finished={}
+    changed()
+    results={} completed=nil deadline=nil
+    report("Queue updated. Check to preview the next stage.")
+end
+
+-- PC interface. All coordinates below are in the unscaled window.
+local rgb=Color3.fromRGB
+local base,side,card,raised=rgb(50,53,59),rgb(44,46,50),rgb(64,68,76),rgb(78,83,93)
+local text,dim,accent,green=rgb(247,248,251),rgb(191,196,206),rgb(255,111,47),rgb(119,225,179)
+local font,bold=Enum.Font.Gotham,Enum.Font.GothamBold
+local function new(kind,parent,props)
+    local obj=Instance.new(kind)
+    for k,v in pairs(props) do obj[k]=v end
+    obj.Parent=parent
+    return obj
+end
+local offset=UDim2.fromOffset
+local function box(parent,x,y,w,h,color,radius,kind)
+    local obj=new(kind or "Frame",parent,{Position=offset(x,y),Size=offset(w,h),
+        BackgroundColor3=color or base,BackgroundTransparency=color and 0 or 1,BorderSizePixel=0})
+    if radius then new("UICorner",obj,{CornerRadius=UDim.new(0,radius)}) end
+    return obj
+end
+local function label(parent,x,y,w,h,s,size,color,heavy,center)
+    return new("TextLabel",parent,{Position=offset(x,y),Size=offset(w,h),BackgroundTransparency=1,
+        Font=heavy and bold or font,Text=s,TextColor3=color or text,TextSize=size or 14,
+        TextXAlignment=center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+        TextTruncate=Enum.TextTruncate.AtEnd})
+end
+local function button(parent,x,y,w,h,s,fn,color)
+    local b=box(parent,x,y,w,h,color or raised,5,"TextButton")
+    b.Text=s b.TextColor3=text b.TextSize=13 b.Font=bold b.AutoButtonColor=true
+    b.TextTruncate=Enum.TextTruncate.AtEnd
+    b.Activated:Connect(fn)
+    return b
+end
+local function toggle(parent,x,y,fn)
+    local b=button(parent,x,y,48,34,"",fn)
+    b.BackgroundTransparency=1
+    local track=box(b,5,8,38,18,raised,10)
+    local knob=box(track,2,2,14,14,text,9)
+    return function(on)
+        track.BackgroundColor3=on and accent or rgb(105,111,121)
+        knob.Position=offset(on and 22 or 2,2)
+    end,b
+end
+local function arrow(parent,x,y,dir,fn)
+    local b=button(parent,x,y,30,30,"",fn)
+    for _,d in ipairs({-1,1}) do
+        local part=box(b,d<0 and 8 or 14,14,9,2,text,1)
+        part.Rotation=-dir*d*38
+    end
+    return b
+end
+local W,H=732,508
+local window=box(gui,0,0,W,H,base,7)
+window.Name="Incursion"
+window.Active=true
+window.AnchorPoint=Vector2.new(0.5,0.5)
+window.Position=UDim2.fromScale(0.5,0.5)
+local scale=new("UIScale",window,{Scale=1})
+new("UIStroke",window,{Color=raised,Thickness=1})
+box(window,0,0,202,H,side,7)
+box(window,193,0,9,H,side)
+label(window,20,15,174,28,"INCURSION",22,text,true)
+label(window,21,41,168,19,"Dungeon queue   /   PC",12,dim)
+local drag=box(window,0,0,201,73)
+drag.Active=true
+local dragAt,startPos
+local function fit(point)
+    local camera=workspace.CurrentCamera
+    if not camera then return end
+    local v=camera.ViewportSize
+    scale.Scale=math.min(1,(v.X-20)/W,(v.Y-88)/H)
+    if scale.Scale<=0 then scale.Scale=0.4 end
+    local hx,hy=W*scale.Scale/2,H*scale.Scale/2
+    local px,py=point and point.X or v.X/2,point and point.Y or v.Y/2
+    window.Position=offset(math.clamp(px,hx,math.max(hx,v.X-hx)),math.clamp(py,hy,math.max(hy,v.Y-64-hy)))
+end
+fit()
+if workspace.CurrentCamera then listen(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"),function() fit() end) end
+listen(drag.InputBegan,function(i)
+    if i.UserInputType==Enum.UserInputType.MouseButton1 then
+        dragAt=i.Position startPos=Vector2.new(window.Position.X.Offset,window.Position.Y.Offset)
+    end
+end)
+listen(Input.InputChanged,function(i)
+    if dragAt and i.UserInputType==Enum.UserInputType.MouseMovement then
+        fit(startPos+Vector2.new(i.Position.X-dragAt.X,i.Position.Y-dragAt.Y))
+    end
+end)
+listen(Input.InputEnded,function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then dragAt=nil end end)
+listen(Input.InputBegan,function(i)
+    if i.KeyCode==Enum.KeyCode.RightShift and not Input:GetFocusedTextBox() then
+        gui.Enabled=not gui.Enabled dragAt=nil
+    end
+end)
+
+local page,panels,nav=1,{},{}
+for i,name in ipairs({"Challenge","Story","Legend","Priority","Config","Webhook"}) do
+    local n=i
+    panels[n]=box(window,220,n>=5 and 18 or 112,494,n>=5 and 472 or 378)
+    panels[n].Name=name
+    local b=button(window,0,76+(n-1)*43,202,42,"",function() page=n rendering() end,side)
+    b:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0,0)
+    nav[n]=b
+    label(b,46,0,140,42,name,15,text,true)
+    for j=0,2 do
+        local dx=n==5 and ({9,3,7})[j+1] or 0
+        if n==1 then box(b,18,14+6*j,3,3,text,1) box(b,24,14+6*j,11,3,text,1)
+        elseif n==2 then box(b,18+j*6,22-j*5,4,6+j*5,text,1)
+        elseif n==3 then box(b,18+j*5,14+math.abs(j-1)*5,4,9,text,1)
+        elseif n==4 then box(b,18,14+6*j,17-4*j,3,text,1)
+        elseif n==6 then box(b,18+6*j,math.abs(j-1)*6+14,5,5,text,3)
+        else box(b,18,14+6*j,16,2,text,1) box(b,18+dx,12+6*j,4,6,text,1) end
+    end
+end
+box(window,18,340,164,1,card)
+label(window,19,354,164,18,"ACTIVE PROFILE",11,dim,true)
+local currentName=label(window,19,373,164,24,"",15,text,true)
+local storageBadge=label(window,19,398,164,18,"",12,dim)
+label(window,19,431,165,20,"Right Shift   /   Hide UI",12,dim)
+button(window,18,460,165,30,"Unload",close,card)
+
+local queue,priority,settings=panels[1],panels[4],panels[5]
+local header=box(window,220,18,494,89)
+local top=box(header,0,0,494,43,card,5)
+local dot=box(top,15,17,9,9,dim,5)
+label(top,36,0,150,43,"Auto Join",16,text,true)
+local countText=label(top,210,0,160,43,"",13,dim)
+local master,masterButton=toggle(top,432,5,toggleRun)
+masterButton.Name="AutoJoin"
+local status=box(header,0,49,494,40,card,5)
+local statusText=label(status,12,1,387,38,"",13,dim)
+statusText.TextWrapped=true
+statusText.TextTruncate=Enum.TextTruncate.None
+local check=button(status,405,5,80,30,"Check",function()
+    if not running and not busy then runCheck(true) end
+end)
+local function scroll(parent,y,h,total)
+    local f=box(parent,0,y,494,h,nil,nil,"ScrollingFrame")
+    f.CanvasSize=offset(0,total)
+    f.ScrollingDirection=Enum.ScrollingDirection.Y
+    f.ScrollBarThickness=4 f.ScrollBarImageColor3=accent f.ClipsDescendants=true
+    return f
+end
+local halfBar=box(queue,0,0,494,44,card,5)
+label(halfBar,14,0,170,44,"Half-Hourly  x5",14,text,true)
+local timer=label(halfBar,172,0,248,44,"",12,accent,true)
+local halfSwitch,halfBtn=toggle(halfBar,432,5,function()
+    edit(function()
+        profile.half=not profile.half
+        if profile.half then profile.enabled.Challenge=true end
+    end)
+end)
+halfBtn.Name="HalfHourly"
+local rowViews={}
+for index,id in ipairs({half[1],half[2],half[3],half[4],half[5],"ChallengeDaily","ChallengeWeekly"}) do
+    local i,key=index,id
+    local row=box(queue,0,51+(i-1)*47,494,43,card,5)
+    local num=label(row,3,0,40,43,string.format("%02d",i),13,accent,true,true)
+    local name=label(row,46,1,270,21,title(catalog[key]),14,text,true)
+    local detail=label(row,46,20,292,21,"",12,dim)
+    local state=label(row,338,1,87,41,"",12,green,true,true)
+    local switch,btn=toggle(row,432,4,function()
+        edit(function()
+            local t=profile.targets[key]
+            t.on=not t.on
+            if t.on then profile.enabled.Challenge=true end
+        end)
+    end)
+    btn.Name=key
+    rowViews[i]=function()
+        local bundled=profile.half and i<=5
+        local on=profile.enabled.Challenge and (bundled or profile.targets[key].on)
+        num.TextColor3=on and accent or dim
+        name.TextColor3=on and text or dim
+        btn.Visible=not bundled
+        switch(profile.targets[key].on)
+        local r=results[key]
+        state.Position=offset(bundled and 392 or 338,1)
+        state.Text=not profile.enabled.Challenge and "Paused" or r and (r.reason or "Ready") or (bundled and "In queue" or "")
+        state.TextColor3=r and r.reason and rgb(255,181,123) or (on and green or dim)
+        detail.Text=r and r.info or ("Challenge  /  "..challengeDiff(catalog[key].challenge))
+    end
+end
+
+-- Each list contains unique map/chapter/difficulty combinations.
+local function buildPicker(parent,g)
+    local maps=config.TabById[g].maps
+    local map,ch,diff=maps[1],1,diffs[1]
+    local meters={}
+    local editorProfile=profile
+    local function draft()
+        return {id=map.id,chapter=ch,diff=diff}
+    end
+    local function indexOf(j)
+        local k=keyOf(j)
+        for i,v in ipairs(profile.runs[g]) do if keyOf(v)==k then return i end end
+    end
+    local function meterOf(j)
+        local i=indexOf(j)
+        return i and profile.runs[g][i].meter or meters[keyOf(j)] or 100
+    end
+    local function chooseMap(m)
+        map=m ch=1
+        rendering()
+    end
+    local mapBtns,chBtns,diffBtns,meterBtns={},{},{},{}
+    local blue=g=="Story" and rgb(64,130,214) or rgb(144,90,214)
+    for i,m in ipairs(maps) do
+        local item=m
+        local b=button(parent,(i-1)*167,0,160,44,m.name,function() chooseMap(item) end,card)
+        b.TextSize=13 b.Name=g.."_"..item.id
+        mapBtns[i]=b
+    end
+    label(parent,0,51,260,22,"CHAPTER",11,dim,true)
+    local count=label(parent,272,51,222,22,"",12,dim,false,true)
+    local width=(494-6*(map.chapters-1))/map.chapters
+    for i=1,map.chapters do
+        local n=i
+        local b=button(parent,(i-1)*(width+6),77,width,37,map.chapters==3 and "Chapter "..i or tostring(i),
+            function() ch=n rendering() end,card)
+        b.Name=g.."_Chapter"..n
+        chBtns[i]=b
+    end
+    label(parent,0,121,250,22,"DIFFICULTY",11,dim,true)
+    local diffColors={Easy=rgb(33,141,90),Hard=rgb(196,61,67),Nightmare=rgb(147,74,199)}
+    for i,d in ipairs(diffs) do
+        local mode=d
+        local b=button(parent,(i-1)*167,147,160,36,d,function() diff=mode rendering() end,card)
+        b.Name=g.."_"..d
+        diffBtns[d]=b
+    end
+    label(parent,0,192,320,22,"DIFFICULTY METER",11,dim,true)
+    for i=1,8 do
+        local value=50+25*i
+        local b=button(parent,(i-1)*62.5,218,56.5,35,value.."%",function()
+            local j=draft()
+            local idx=indexOf(j)
+            if idx then
+                edit(function() profile.runs[g][idx].meter=value end)
+            else meters[keyOf(j)]=value rendering() end
+        end,card)
+        b.Name=g.."_Meter"..value
+        meterBtns[value]=b
+    end
+    local summary=box(parent,0,269,494,70,card,5)
+    local main=label(summary,13,8,308,26,"",14,text,true)
+    local sub=label(summary,13,34,304,23,"",13,dim)
+    local actionBtn=button(summary,324,14,157,42,"Add to queue",function()
+        edit(function()
+            local job=draft()
+            local idx=indexOf(job)
+            job.meter=meterOf(job)
+            if idx then
+                meters[keyOf(job)]=job.meter
+                table.remove(profile.runs[g],idx)
+            else
+                table.insert(profile.runs[g],job)
+                profile.enabled[g]=true
+            end
+        end)
+    end,accent)
+    actionBtn.Name=g.."_Queue"
+    label(parent,0,348,490,25,"Add multiple chapters here. Change their order in Priority.",13,dim)
+    return function()
+        if editorProfile~=profile then editorProfile=profile meters={} end
+        local j=draft()
+        local idx=indexOf(j)
+        local meter=meterOf(j)
+        local tagged={}
+        for _,job in ipairs(profile.runs[g]) do
+            if job.id==map.id then tagged[job.chapter]=true end
+        end
+        for i,b in ipairs(mapBtns) do b.BackgroundColor3=maps[i]==map and blue or card end
+        for i,b in ipairs(chBtns) do
+            b.BackgroundColor3=ch==i and blue or card
+            b.TextColor3=(ch~=i and tagged[i]) and green or text
+        end
+        for d,b in pairs(diffBtns) do b.BackgroundColor3=d==diff and diffColors[d] or card end
+        for m,b in pairs(meterBtns) do b.BackgroundColor3=m==meter and accent or card end
+        count.Text=#profile.runs[g].." queued"..(profile.enabled[g] and "" or "  /  Paused")
+        main.Text=map.name.."  /  Ch. "..ch
+        local r=results[keyOf(j)]
+        sub.Text=diff.."  /  "..meter.."%"..(r and ("  /  "..(r.reason or "Ready")) or "")
+        actionBtn.Text=idx and "Remove" or "Add to queue"
+        actionBtn.BackgroundColor3=idx and raised or accent
+    end
+end
+local storyView=buildPicker(panels[2],"Story")
+local legendView=buildPicker(panels[3],"Legend")
+local function swap(list,a,b)
+    if a and b and list[a] and list[b] then list[a],list[b]=list[b],list[a] end
+end
+local function moveItem(g,a,b)
+    if g=="Challenge" then
+        local jobs=orderFor(g)
+        if not jobs[a] or not jobs[b] then return end
+        local first,last
+        for idx,id in ipairs(profile.order) do
+            if id==jobs[a].id then first=idx end
+            if id==jobs[b].id then last=idx end
+        end
+        swap(profile.order,first,last)
+    else swap(profile.runs[g],a,b) end
+end
+local function priorityView(parent)
+    label(parent,0,0,254,29,"CATEGORY ORDER   /   1 first",12,dim,true)
+    label(parent,278,0,151,29,"Repeat Queue",13,text,true,true)
+    local loopSwitch,loopButton=toggle(parent,436,-2,function()
+        edit(function() profile.loop=not profile.loop end)
+    end)
+    loopButton.Name="RepeatQueue"
+    local groupViews={}
+    for n=1,3 do
+        local i=n
+        local row=box(parent,0,34+(i-1)*46,494,41,card,5)
+        label(row,8,0,32,41,"0"..i,14,accent,true,true)
+        local group=label(row,48,0,146,41,"",15,text,true)
+        local qty=label(row,198,0,129,41,"",12,dim)
+        local switch,btn=toggle(row,344,3,function()
+            edit(function()
+                local g=profile.groups[i]
+                profile.enabled[g]=not profile.enabled[g]
+            end)
+        end)
+        local up=arrow(row,416,5,-1,function() edit(function() swap(profile.groups,i,i-1) end) end)
+        local down=arrow(row,453,5,1,function() edit(function() swap(profile.groups,i,i+1) end) end)
+        btn.Name="EnableGroup"..i up.Name="GroupUp"..i down.Name="GroupDown"..i
+        up.Visible=i>1 down.Visible=i<3
+        groupViews[i]=function()
+            local g=profile.groups[i]
+            group.Text=g group.TextColor3=profile.enabled[g] and text or dim
+            qty.Text=profile.enabled[g] and (#orderFor(g).." selected") or "Paused"
+            switch(profile.enabled[g])
+        end
+    end
+    label(parent,0,175,494,24,"QUEUE   /   On reset, Challenge runs after the current round",12,dim,true)
+    local sc=scroll(parent,204,174,0)
+    local pool={}
+    local function make(i)
+        local view={}
+        local row=box(sc,0,0,484,50,card,5)
+        view.row=row
+        view.a=label(row,11,3,295,23,"",13,text,true)
+        view.b=label(row,11,25,293,20,"",12,dim)
+        view.state=label(row,304,0,92,50,"",12,green,true,true)
+        local function move(step)
+            edit(function() moveItem(view.g,view.idx,view.idx+step) end)
+        end
+        view.up=arrow(row,407,10,-1,function() move(-1) end)
+        view.down=arrow(row,445,10,1,function() move(1) end)
+        view.up.Name="ItemUp"..i view.down.Name="ItemDown"..i
+        return view
+    end
+    return function()
+        loopSwitch(profile.loop)
+        for _,draw in ipairs(groupViews) do draw() end
+        local n=0
+        for _,g in ipairs(profile.groups) do
+            local jobs=orderFor(g)
+            for idx,j in ipairs(jobs) do
+                n=n+1
+                if not pool[n] then pool[n]=make(n) end
+                local v=pool[n]
+                v.row.Visible=true v.row.Position=offset(0,(n-1)*55)
+                v.g=g v.idx=idx
+                v.up.Visible=idx>1 v.down.Visible=idx<#jobs
+                local key=j.chapter and keyOf(j) or j.id
+                local r=results[key]
+                v.a.Text=n..".  "..(j.block and "Half-Hourly x5" or title(catalog[j.id]))
+                if j.chapter then
+                    v.b.Text=g.."  /  "..(j.chapter==0 and "Next" or "Ch. "..j.chapter).."  /  "..j.diff.."  /  "..j.meter.."%"
+                else v.b.Text=j.block and "Challenge  /  Left to right" or "Challenge  /  "..challengeDiff(catalog[j.id].challenge) end
+                v.state.Text=not profile.enabled[g] and "Paused" or finished[key] and "Done" or
+                    (j.block and (completed and completed.."/5" or "Queued")) or (r and (r.reason or "Ready") or "Queued")
+                v.state.TextColor3=not profile.enabled[g] and dim or (v.state.Text=="Locked" and accent or green)
+            end
+        end
+        for i=n+1,#pool do pool[i].row.Visible=false end
+        sc.CanvasSize=offset(0,n*55)
+    end
+end
+local drawPriority=priorityView(priority)
+
+label(settings,0,0,493,27,"Profiles",19,text,true)
+local feedback=label(settings,0,29,494,24,"",13,dim)
+local entry=box(settings,0,62,334,42,card,5,"TextBox")
+entry.Text="" entry.ClearTextOnFocus=false entry.PlaceholderText="New profile name"
+entry.Font=font entry.TextColor3=text entry.PlaceholderColor3=dim entry.TextSize=14
+local function info(s)
+    feedback.Text=s or storageNote
+    rendering()
+end
+local function writable()
+    if busy or running then info("Stop Auto Join and wait for Check first.") return false end
+    return true
+end
+button(settings,345,62,149,42,"Create Config",function()
+    if not writable() then return end
+    local s=entry.Text:match("^%s*(.-)%s*$")
+    if not validName(s) then info("Enter a short profile name.") return end
+    if db.profiles[s] then info("Name already exists. Use Save Config to update it.") return end
+    active=s selected=s entry.Text=""
+    saveActive() info()
+end,accent)
+label(settings,1,113,480,21,"SELECT PROFILE",11,dim,true)
+local function choose(direction)
+    local listNames=names()
+    if #listNames==0 then info("Create a config first.") return end
+    local pos=1
+    for j,n in ipairs(listNames) do if selected==n then pos=j break end end
+    selected=listNames[(pos-1+direction)%#listNames+1]
+    info("Load to edit this profile or set it as the startup profile.")
+end
+button(settings,0,140,39,38,"<",function() choose(-1) end)
+local choice=label(settings,45,140,404,38,"",15,text,true,true)
+button(settings,455,140,39,38,">",function() choose(1) end)
+local confirmUntil=0
+button(settings,0,188,151,38,"Load Config",function()
+    if not writable() then return end
+    if not db.profiles[selected] then info("Create a config first.") return end
+    if dirty and os.clock()>confirmUntil then
+        confirmUntil=os.clock()+4 info("Unsaved changes. Click Load again within 4s to discard.") return
+    end
+    confirmUntil=0 active=selected profile=clean(db.profiles[active]) dirty=false
+    finished={} results={} completed=nil deadline=nil revision=revision+1
+    message="Profile loaded. Press Check to preview."
+    info("Loaded  /  "..active)
+end)
+button(settings,161,188,152,38,"Save Config",function()
+    if not writable() then return end
+    if active=="" then info("Create a named config first.") return end
+    saveActive() info()
+end)
+local autoButton=button(settings,323,188,171,38,"Set Autoload",function()
+    if not writable() then return end
+    if not db.profiles[selected] then info("Create a config first.") return end
+    db.autoload=db.autoload==selected and "" or selected
+    persist() info()
+end,accent)
+local autoName=label(settings,1,234,490,24,"",13,dim)
+local a=box(settings,0,270,494,52,card,5)
+label(a,14,0,365,52,"Autosave Config",14,text,true)
+local autoToggle=toggle(a,432,9,function()
+    if not writable() then return end
+    db.autosave=not db.autosave
+    if db.autosave and active~="" then saveActive() else persist() end
+    info()
+end)
+local b=box(settings,0,331,494,52,card,5)
+label(b,14,0,395,52,"Start Auto Join on autoload",14,text,true)
+local resumeToggle=toggle(b,432,9,function()
+    if not writable() then return end
+    profile.resume=not profile.resume changed()
+    if dirty then info("Save the active profile to keep this change.") else info() end
+end)
+local execBar=box(settings,0,392,494,52,card,5)
+label(execBar,14,0,395,52,"Auto Execute  /  On teleport",14,text,true)
+local indicator=label(settings,1,447,492,24,"",13,accent)
+local function setExecute()
+    if not writable() then return end
+    if not db.autoExecute and not autoAvailable() then info(autoStatus()) return end
+    local prior=db.autoExecute
+    db.autoExecute=not prior
+    if not persist() then
+        db.autoExecute=prior
+        info("Could not save Auto Execute. Check file access.")
+        return
+    end
+    info(db.autoExecute and "Auto Execute on. Start Auto Join." or "Auto Execute off.")
+end
+local execToggle,execButton=toggle(execBar,432,9,setExecute)
+execButton.Name="AutoExecute"
+
+local function buildWebhook(parent)
+    label(parent,0,0,490,26,"Discord Webhook",19,text,true)
+    local note=label(parent,0,30,494,23,"",12,dim)
+    local field=box(parent,0,65,335,42,card,5,"TextBox")
+    field.Name="DiscordDestination"
+    field.Text="" field.PlaceholderText="Paste Discord webhook URL" field.TextSize=13
+    field.Font=font field.TextColor3=card field.PlaceholderColor3=dim
+    field.ClearTextOnFocus=false field.ClipsDescendants=true
+    local function noteText(s) note.Text=s end
+    local function config(action)
+        if busy or running then noteText("Stop Auto Join before changing settings.") return end
+        local raw=field.Text
+        field.Text=""
+        noteText(reports.configure(action,raw))
+        rendering()
+    end
+    button(parent,345,65,149,42,"Save URL",function() config("save") end,accent)
+    label(parent,1,113,490,21,"URL saved locally as plain text, separate from profiles.",12,dim)
+    local row=box(parent,0,146,494,50,card,5)
+    label(row,13,0,258,50,"Send match reports",14,text,true)
+    local badge=label(row,247,0,177,50,"",12,dim,false,true)
+    local set,btn=toggle(row,432,8,function() config("toggle") end)
+    btn.Name="SendReports"
+    local testing=false
+    button(parent,0,206,241,37,"Test Webhook",function()
+        if testing then return end
+        testing=true noteText("Testing saved URL...")
+        task.spawn(function()
+            local ok,res=pcall(reports.test)
+            testing=false
+            if live then noteText(ok and res or "Test unavailable") end
+        end)
+    end)
+    button(parent,252,206,242,37,"Clear URL",function() config("clear") end)
+    label(parent,1,254,450,24,"TOTALS SINCE RESET",12,dim,true)
+    local area=box(parent,0,284,494,125,card,5)
+    local total=label(area,14,5,462,28,"",15,text,true)
+    local groups=label(area,14,33,462,25,"",13,dim)
+    local elapsed=label(area,14,58,462,25,"",13,dim)
+    local last=label(area,14,87,462,29,"",12,accent)
+    local confirm=0
+    button(parent,0,422,180,38,"Reset Stats",function()
+        if running or busy then noteText("Stop Auto Join before resetting.") return end
+        if os.clock()>=confirm then confirm=os.clock()+4 noteText("Click Reset Stats again within 4 seconds.") return end
+        confirm=0 noteText(reports.reset()) rendering()
+    end)
+    label(parent,193,423,300,38,"No account name or player ID sent.",12,dim,false,true)
+    noteText("Save URL, send a test, then turn on reports.")
+    return function()
+        local saved,on,stats,canSend=reports.state()
+        set(on)
+        badge.Text=not saved and "No URL" or not canSend and "HTTP unavailable" or on and "Active" or "URL saved"
+        badge.TextColor3=on and canSend and green or dim
+        total.Text=string.format("%d runs  /  %d wins  /  %d losses  /  %d auto",stats.runs,stats.wins,stats.runs-stats.wins-stats.auto,stats.auto)
+        groups.Text=string.format("Challenge %d    •    Story %d    •    Legend %d",
+            stats.counts.Challenge or 0,stats.counts.Story or 0,stats.counts.Legend or 0)
+        elapsed.Text="Dungeon time   /   "..(stats.approxTime and "~ " or "")..reports.clock(stats.seconds)
+        last.Text="Last report   /   "..tostring(stats.status)
+    end
+end
+local drawReports=buildWebhook(panels[6])
+
+local function clockText()
+    if not profile.half then timer.Text="Off   /   Custom queue" return end
+    if not deadline then timer.Text="1 to 5   /   Left to right" return end
+    local left=math.max(0,math.ceil(deadline-now()))
+    if left==0 and not running then timer.Text="New window   /   Press Check" return end
+    timer.Text=string.format("%d/5 claimed   /   Reset %02d:%02d",completed or 0,math.floor(left/60),left%60)
+end
+rendering=function()
+    if not live then return end
+    for i,p in ipairs(panels) do
+        p.Visible=i==page nav[i].BackgroundColor3=i==page and accent or side
+    end
+    currentName.Text=(active~="" and active or "Unsaved")..(dirty and "  *" or "")
+    storageBadge.Text=not disk and "Session only" or db.autosave and "Autosave on" or "Manual save"
+    dot.BackgroundColor3=running and green or dim
+    countText.Text=running and "Running" or tostring(recount()).." selected"
+    master(running)
+    statusText.Text=message
+    check.Text=busy and "..." or running and "Active" or "Check"
+    header.Visible=page<5
+    halfSwitch(profile.half)
+    clockText()
+    for _,draw in ipairs(rowViews) do draw() end
+    storyView() legendView() drawPriority()
+    choice.Text=selected~="" and selected or "No profiles yet"
+    autoName.Text="Autoload   /   "..(db.autoload~="" and db.autoload or "Off")
+    autoButton.Text=(selected~="" and selected==db.autoload) and "Clear Autoload" or "Set Autoload"
+    autoToggle(db.autosave) resumeToggle(profile.resume)
+    execToggle(db.autoExecute and autoAvailable())
+    indicator.Text=autoStatus()
+    drawReports()
+end
+if not profile.half then message="Pick your stages, then press Check." end
+if db.autoExecute and not autoAvailable() then message="Auto Execute unavailable. Check Config." end
+if ticket and ticket.stopped then message="Round stopped. Press Auto Join to start again." end
+feedback.Text=storageNote
+rendering()
+reports.refreshLobby()
+task.spawn(function()
+    while live do
+        task.wait(1)
+        if live and gui.Enabled and page==1 then clockText() end
+    end
+end)
+if resumeRound or (active~="" and profile.resume and not (ticket and ticket.stopped)) then
+    local before=revision
+    running=true
+    report(resumeRound and "Continuing the queue..." or "Starting in 6s. Switch Auto Join off to cancel.")
+    task.delay(resumeRound and 0.5 or 6,function()
+        if live and running and revision==before then runCheck(false) end
+    end)
+end
+]====]
+if type(loadstring)~="function" then
+    warn("[Incursion] This version requires loadstring to run its embedded Lua source.")
+    return
+end
+local run,why=loadstring(source)
+if not run then error(why) end
+return run(source,nil)

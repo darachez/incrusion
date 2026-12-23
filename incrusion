@@ -1,4 +1,4 @@
--- Anime Incursion v1.7 | PC | Authorized lobby and stage automation
+-- Anime Incursion v1.8 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -8,6 +8,7 @@
 -- Auto Play uses the reward feed to report repeated rounds in the same place.
 -- Enabled challenges jump the queue after reset, only at a match boundary.
 -- Config > Anti-AFK is opt-in and shared by all profiles on this account.
+-- Keep monitoring results until the lobby loads, even on a failed or delayed transfer.
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
@@ -847,49 +848,92 @@ local function watchBattle(t)
         setState("result","Slot "..current.." of 5 - waiting for result")
     end
     -- Reporting has its own lifecycle. Navigation still needs confirmed controls.
+    -- Keep the lobby handoff valid until the destination loads. A requested
+    -- transfer can fail or return successfully without actually moving us.
+    local travel={armed=false,serial=0,readyAt=0,attempts=0}
     local function nextReplay()
         local last=sample
         sample=reports.newSample(last,last.ended or os.clock())
         t.logged=false t.matchId=Http:GenerateGUID(false)
-        t.phase="out" t.result=nil
         touched={}
+        if travel.armed then
+            -- Keep the recorded result and phase="return" on disk for late arrival.
+            -- The new sample is local until we actually see another round finish.
+            setState("result","Challenge next - waiting for lobby")
+            return
+        end
+        t.phase="out" t.result=nil
         local _,on,totals=reports.state()
         setState("result","Auto Play #"..totals.runs.." / "..(on and totals.status or "Reports off"))
         sample.lastStatus=totals.status
         save()
     end
-    -- The lobby supplies real expiry timestamps from ChallengeTarget. A reset
-    -- only arms the switch. It never counts as evidence that the fight ended.
     local function resetDue()
-        return type(t.nextReset)=="number" and workspace:GetServerTimeNow()>=t.nextReset
+        if travel.armed then return true end
+        local deadline=tonumber(t.nextReset)
+        return deadline and workspace:GetServerTimeNow()>=deadline or false
     end
+    local function travelFailed(serial)
+        if serial~=travel.serial or not travel.pending or not ui.Parent or t.stopped then return end
+        travel.pending=false
+        show("Lobby failed - retry after round")
+    end
+    local failure=Teleport.TeleportInitFailed:Connect(function(player,_,_,place)
+        if player==me and (not place or place==LOBBY) then travelFailed(travel.serial) end
+    end)
+    ui.Destroying:Connect(function() idle.stop() failure:Disconnect() end)
     local function leaveForChallenge(s)
         if not ui.Parent or t.stopped or state~="switch" then return end
         if sample.pending and os.clock()-sample.sentAt<4 then
             show("Challenge next - sending report")
             return
         end
-        if s.back then
-            if clickOnce("Return to Lobby",s.back) then
-                setState("departing","Challenge next - returning")
-            end
+        local auto=t.result=="auto"
+        if not auto and not s.back and os.clock()-sample.ended<2.4 then return end
+        if travel.pending or os.clock()<travel.readyAt then
+            if auto then nextReplay() end
             return
         end
-        -- Auto Play has no results screen. Only travel after recording this
-        -- round, never on a timer tick, and never start a second transfer.
-        if os.clock()-sample.ended<2.4 and t.result~="auto" then return end
+        travel.armed=true
+        travel.serial=travel.serial+1
+        travel.attempts=travel.attempts+1
+        local serial=travel.serial
+        travel.readyAt=os.clock()+8
+        travel.pending=true
+        -- An unrelated or disabled Back button can remain on the Auto Play HUD.
+        -- Only use the results button when there is an actual end panel.
+        if not auto and s.outcome and s.back and travel.attempts==1 then
+            local ok,pressed=pcall(clickOnce,"Return to Lobby",s.back)
+            if not ui.Parent or t.stopped then return end
+            if ok and pressed then
+                setState("returning","Challenge next - waiting for lobby")
+                return
+            end
+        end
         t.fastReturn=true
         save()
-        setState("departing","Challenge next - returning")
-        local ok=pcall(function() Teleport:Teleport(LOBBY,me) end)
-        if not ok and ui.Parent then show("Travel failed - return to lobby manually") end
+        if auto then nextReplay()
+        else setState("returning","Challenge next - waiting for lobby") end
+        -- A yielding travel API must never stop the reward watcher.
+        task.spawn(function()
+            if not ui.Parent or t.stopped or travel.serial~=serial then return end
+            local ok,answer=pcall(function() return Teleport:Teleport(LOBBY,me) end)
+            if not ok or answer==false then travelFailed(serial) end
+        end)
     end
-    local failure=Teleport.TeleportInitFailed:Connect(function(player)
-        if player==me and state=="departing" and ui.Parent then
-            show("Travel failed - return to lobby manually")
+    local function checkTravel(s)
+        if not travel.armed or os.clock()<travel.readyAt then return end
+        if travel.pending then
+            travel.pending=false
+            show("Still here - retry after round")
         end
-    end)
-    ui.Destroying:Connect(function() idle.stop() failure:Disconnect() end)
+        -- A visible, already reported result is still a safe exit point.
+        -- Auto Play instead retries only when the next reward batch completes.
+        if state=="returning" and t.logged and s.outcome then
+            if travel.attempts<3 then setState("switch","Retrying lobby")
+            else show("Lobby unavailable - return manually") end
+        end
+    end
     local function reportRound(s)
         local x=sample
         if s.feed then
@@ -897,9 +941,9 @@ local function watchBattle(t)
             if not pg:FindFirstChild("RewardFeed") then pcall(reports.poll,x) end
         end
         local stamp=os.clock()
-        if s.outcome or s.back or s.choose then x.lastPanel=stamp end
+        if s.outcome or (not travel.armed and (s.back or s.choose)) then x.lastPanel=stamp end
         if t.logged then
-            if not (s.outcome or s.back or s.choose or s.row or s.private or s.public) and
+            if not (s.outcome or (not travel.armed and (s.back or s.choose)) or s.row or s.private or s.public) and
                 stamp-(x.lastPanel or x.ended or x.started)>=1 and
                 stamp-(x.changed or x.ended or x.started)>=0.85 then
                 nextReplay()
@@ -929,13 +973,13 @@ local function watchBattle(t)
             show("Auto Play - reading rewards")
         end
         if not x.ended then
-            if resetDue() and not x.notified then
+            if not travel.armed and resetDue() and not x.notified then
                 x.notified=true
                 show("Challenge ready - finish this round")
             end
             return
         end
-        if x.switch==nil then x.switch=resetDue() end
+        x.switch=x.switch or resetDue()
         -- Finish the staggered reward animation even if the GUI has closed.
         if stamp-x.ended<1.9 or (x.changed and stamp-x.changed<0.85 and stamp-x.ended<6) then return end
         local outcome=x.outcome or "auto"
@@ -960,7 +1004,7 @@ local function watchBattle(t)
     end
     local function update(s)
         local now=workspace:GetServerTimeNow()
-        if state=="departing" then return end
+        checkTravel(s)
         if state=="switch" then leaveForChallenge(s) return end
         if state=="result" or state=="returning" then
             if not t.single and s.slot and s.slot~=current then show("Different match - check stage") stable=nil return end
@@ -1059,8 +1103,8 @@ local function watchBattle(t)
     show(t.single and (t.summary or "Waiting for result") or "Slot "..current.." of 5 - waiting for result")
     task.spawn(function()
         local scanAt,lastScan=0,-1
-        while ui.Parent and state~="departing" do
-            local watching=state=="result" or state=="returning"
+        while ui.Parent do
+            local watching=state=="result" or state=="returning" or state=="switch"
             task.wait(watching and 0.16 or 0.45)
             if not ui.Parent then break end
             if watching then pcall(reports.poll,sample) end

@@ -1,4 +1,4 @@
--- Anime Incursion v1.6 | PC | Authorized lobby and stage automation
+-- Anime Incursion v1.7 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -7,6 +7,7 @@
 -- Webhook is opt-in. The separate per-account Discord file contains the URL in plain text.
 -- Auto Play uses the reward feed to report repeated rounds in the same place.
 -- Enabled challenges jump the queue after reset, only at a match boundary.
+-- Config > Anti-AFK is opt-in and shared by all profiles on this account.
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
@@ -58,6 +59,54 @@ if arrival then
 end
 -- Ignore a second launch from an executor's own startup folder.
 if pg:FindFirstChild(guiName) or pg:FindFirstChild(battleGui) then return end
+
+-- Anti-AFK is per account and independent of the dungeon queue.
+-- React to Idled only. Keep at most one listener for this copy of the UI.
+local idle={status="Off",last=-math.huge}
+function idle.stop()
+    if idle.link then idle.link:Disconnect() idle.link=nil end
+    idle.status="Off"
+    idle.last=-math.huge
+end
+function idle.set(root,enabled,changed)
+    idle.stop()
+    if not enabled then return end
+    local function status(value)
+        idle.status=value
+        if changed and root.Parent then changed(value) end
+    end
+    local ok,link=pcall(function()
+        local connection
+        connection=me.Idled:Connect(function()
+            if idle.link~=connection or not root.Parent or os.clock()-idle.last<30 then return end
+            if Input:GetFocusedTextBox() then status("Typing - paused") return end
+            local cam=workspace.CurrentCamera
+            if not cam then status("Waiting for camera") return end
+            idle.last=os.clock()
+            local sent=pcall(function()
+                local user=game:GetService("VirtualUser")
+                user:CaptureController()
+                user:ClickButton2(Vector2.new(0,0),cam.CFrame)
+            end)
+            if idle.link~=connection or not root.Parent then return end
+            if sent then
+                status("Idle input sent")
+            else
+                if idle.status~="Input unavailable" then
+                    warn("[Incursion] Anti-AFK input unavailable. Queue continuing.")
+                end
+                status("Input unavailable")
+            end
+        end)
+        return connection
+    end)
+    if ok and link then
+        idle.link=link
+        status("Ready")
+    else
+        status("Idle event unavailable")
+    end
+end
 
 local function armNext(t)
     if not disk or not queueNext then return false,"Queue or file API unavailable" end
@@ -738,6 +787,11 @@ local function watchBattle(t)
     stop.Font=Enum.Font.GothamBold stop.TextSize=12 stop.Parent=ui
     Instance.new("UICorner",stop).CornerRadius=UDim.new(0,6)
     local function show(msg) stop.Text=(note or (t.single and "Queue" or "x5")).."  /  "..msg.."  /  Stop" end
+    idle.set(ui,t.antiAFK==true,function(value)
+        if value=="Input unavailable" or value=="Idle event unavailable" then
+            show("Anti-AFK unavailable")
+        end
+    end)
     local state="result"
     local sample=reports.newSample()
     local current=slotOf(t.id)
@@ -752,6 +806,7 @@ local function watchBattle(t)
         assert(putTicket(t),"Could not save progress")
     end
     stop.Activated:Connect(function()
+        idle.stop()
         t.stopped=true t.autoExecute=false t.once=nil t.phase="return" putTicket(t)
         ui:Destroy()
     end)
@@ -834,7 +889,7 @@ local function watchBattle(t)
             show("Travel failed - return to lobby manually")
         end
     end)
-    ui.Destroying:Connect(function() failure:Disconnect() end)
+    ui.Destroying:Connect(function() idle.stop() failure:Disconnect() end)
     local function reportRound(s)
         local x=sample
         if s.feed then
@@ -1131,7 +1186,7 @@ local function clean(raw)
 end
 
 -- Two alternating JSON snapshots, per account. Never use a profile name as a path.
-local db={version=1,rev=0,profiles={},autosave=true,autoload="",autoExecute=false}
+local db={version=1,rev=0,profiles={},autosave=true,autoload="",autoExecute=false,antiAFK=false}
 local storageNote="Session only  /  File API unavailable"
 local function validName(s)
     return type(s)=="string" and #s>0 and #s<=80 and not s:find("%c") and s:find("%S")
@@ -1149,6 +1204,7 @@ local function decode(s)
     tab.autoload=checked[tab.autoload] and tab.autoload or ""
     tab.autosave=tab.autosave==true
     tab.autoExecute=tab.autoExecute==true
+    tab.antiAFK=tab.antiAFK==true
     return tab
 end
 if disk then
@@ -1392,6 +1448,7 @@ end
 local function close()
     if not live then return end
     cancelTrip()
+    idle.stop()
     live=false
     running=false
     for _,c in ipairs(links) do c:Disconnect() end
@@ -1399,6 +1456,7 @@ local function close()
 end
 listen(stopper.Event,close)
 listen(gui.Destroying,function()
+    idle.stop()
     live=false running=false
     for _,c in ipairs(links) do c:Disconnect() end
 end)
@@ -1563,7 +1621,7 @@ local function tickQueue(token,preview)
     end
     if pick.newPass then finished={} queuePass=queuePass+1 end
     local trip={universe=game.GameId,user=me.UserId,phase="out",time=now(),
-        rotation=rotation,nextReset=schedule.nextReset,promoted=pick.promoted,
+        antiAFK=db.antiAFK,rotation=rotation,nextReset=schedule.nextReset,promoted=pick.promoted,
         matchId=Http:GenerateGUID(false),pass=queuePass,world=pick.world or catalog[pick.id].name,
         chapter=pick.act or pick.chapter,difficulty=pick.diff,meter=pick.meter,
         place=pick.place or config.PlaceFor(catalog[pick.id],pick.chapter),
@@ -2088,23 +2146,23 @@ local autoButton=button(settings,323,188,171,38,"Set Autoload",function()
     persist() info()
 end,accent)
 local autoName=label(settings,1,234,490,24,"",13,dim)
-local a=box(settings,0,270,494,52,card,5)
-label(a,14,0,365,52,"Autosave Config",14,text,true)
-local autoToggle=toggle(a,432,9,function()
+local a=box(settings,0,262,494,40,card,5)
+label(a,14,0,365,40,"Autosave Config",14,text,true)
+local autoToggle=toggle(a,432,3,function()
     if not writable() then return end
     db.autosave=not db.autosave
     if db.autosave and active~="" then saveActive() else persist() end
     info()
 end)
-local b=box(settings,0,331,494,52,card,5)
-label(b,14,0,395,52,"Start Auto Join on autoload",14,text,true)
-local resumeToggle=toggle(b,432,9,function()
+local b=box(settings,0,310,494,40,card,5)
+label(b,14,0,395,40,"Start Auto Join on autoload",14,text,true)
+local resumeToggle=toggle(b,432,3,function()
     if not writable() then return end
     profile.resume=not profile.resume changed()
     if dirty then info("Save the active profile to keep this change.") else info() end
 end)
-local execBar=box(settings,0,392,494,52,card,5)
-label(execBar,14,0,395,52,"Auto Execute  /  On teleport",14,text,true)
+local execBar=box(settings,0,358,494,40,card,5)
+label(execBar,14,0,395,40,"Auto Execute  /  On teleport",14,text,true)
 local indicator=label(settings,1,447,492,24,"",13,accent)
 local function setExecute()
     if not writable() then return end
@@ -2118,8 +2176,39 @@ local function setExecute()
     end
     info(db.autoExecute and "Auto Execute on. Start Auto Join." or "Auto Execute off.")
 end
-local execToggle,execButton=toggle(execBar,432,9,setExecute)
+local execToggle,execButton=toggle(execBar,432,3,setExecute)
 execButton.Name="AutoExecute"
+
+do
+    local row=box(settings,0,406,494,40,card,5)
+    label(row,14,0,160,40,"Anti-AFK",14,text,true)
+    local state=label(row,171,0,253,40,"",12,dim,false,true)
+    local function display(value)
+        state.Text=value
+        state.TextColor3=value=="Off" and dim or value:find("unavailable",1,true) and accent or green
+    end
+    local function apply()
+        idle.set(gui,db.antiAFK,display)
+        idle.draw(db.antiAFK)
+        display(idle.status)
+    end
+    local btn
+    idle.draw,btn=toggle(row,432,3,function()
+        if not live then return end
+        if ownsTicket then info("Travel in progress. Wait until you arrive.") return end
+        db.antiAFK=not db.antiAFK
+        apply()
+        if not persist() then
+            info("Anti-AFK changed for this session. Could not save.")
+        elseif db.antiAFK then
+            info("Anti-AFK enabled for this account in lobby and dungeons.")
+        else
+            info("Anti-AFK off.")
+        end
+    end)
+    btn.Name="AntiAFK"
+    apply()
+end
 
 local function buildWebhook(parent)
     label(parent,0,0,490,26,"Discord Webhook",19,text,true)

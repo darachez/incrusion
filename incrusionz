@@ -1,4 +1,4 @@
--- Anime Incursion v2.0.1 | PC | Authorized lobby and stage automation
+-- Anime Incursion v2.0.2 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -13,7 +13,7 @@
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
-local VERSION="v2.0.1"
+local VERSION="v2.0.2"
 local LOBBY=98761131900777
 local storyPlaces={[71732073312122]=true,[82880906748524]=true,[115064673448500]=true,[88028701957615]=true,[90131672664037]=true}
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -737,10 +737,10 @@ local function pressVisible(b)
     vim:SendMouseButtonEvent(x,y,0,false,game,0)
     return true
 end
--- Keep a moved dashboard from intercepting a game button or its click.
+-- Keep the status strip from intercepting a game button or its click.
 local function press(b)
     local overlay=pg:FindFirstChild(battleGui)
-    local panel=overlay and overlay:FindFirstChild("DungeonWindow")
+    local panel=overlay and overlay:FindFirstChild("BattleStrip")
     if not panel or not overlay.Enabled or not b then return pressVisible(b) end
     local p,size=panel.AbsolutePosition,panel.AbsoluteSize
     local x=b.AbsolutePosition.X+b.AbsoluteSize.X/2
@@ -909,92 +909,27 @@ local function movable(root,win,w,h,scale,headerWidth,headerHeight,bind,battle)
     end)
 end
 
-local function battlePanel(ui,t,note)
-    local links={}
-    local function bind(signal,fn) table.insert(links,signal:Connect(fn)) end
-    local win=box(ui,0,0,568,340,base,8)
-    win.Name="DungeonWindow" win.Active=true win.AnchorPoint=Vector2.new(0.5,0.5)
-    local scale=new("UIScale",win,{Scale=1})
-    new("UIStroke",win,{Color=raised,Thickness=1})
-    box(win,0,0,164,340,side,8)
-    box(win,156,0,8,340,side)
-    label(win,17,14,139,26,"INCURSION",20,text,true)
-    label(win,18,41,140,18,VERSION.."   /   DUNGEON",11,accent,true)
-    local title=label(win,182,14,368,26,"",17,text,true)
-    local stage=label(win,182,39,370,23,"",12,dim)
-    local overview=box(win,180,76,372,193)
-    local loot=box(win,180,76,372,193)
-    local tabs={}
-    local function selectTab(n)
-        overview.Visible=n==1 loot.Visible=n==2
-        for i,b in ipairs(tabs) do b.BackgroundColor3=i==n and accent or side end
-    end
-    for i,name in ipairs({"Overview","Rewards"}) do
-        local index=i
-        tabs[i]=button(win,9,76+(i-1)*45,146,40,name,function() selectTab(index) end)
-    end
-    selectTab(1)
-    box(win,17,184,130,1,raised)
-    label(win,17,196,132,17,"ACTIVE PROFILE",10,dim,true)
-    label(win,17,214,132,23,t.profile and t.profile~="" and t.profile or "Unsaved",14,text,true)
-    label(win,17,250,138,20,"Right Shift  /  Hide",11,dim)
-    local stop=box(win,15,282,134,40,raised,5,"TextButton")
-    stop.Name="StopQueue" stop.Text="Stop Queue" stop.TextSize=14
-    stop.Font=bold stop.TextColor3=rgb(255,159,107)
-    local status=box(overview,0,0,372,54,card,6)
-    box(status,14,23,8,8,green,4)
-    local line=label(status,32,3,330,48,"",13,text,true)
-    line.TextWrapped=true line.TextTruncate=Enum.TextTruncate.None
-    local function metric(x,w,caption)
-        local tile=box(overview,x,63,w,71,card,6)
-        label(tile,10,6,w-16,21,caption,10,dim,true)
-        return label(tile,10,28,w-14,32,"",18,text,true)
-    end
-    local elapsed=metric(0,130,"ROUND TIME")
-    local runs=metric(138,111,"TOTAL RUNS")
-    local wins=metric(257,115,"WINS")
-    local hook=label(overview,1,143,369,22,"",12,dim)
-    local afk=label(overview,1,165,369,22,"",12,dim)
-    local timer=box(win,180,278,372,44,side,6)
-    local display=label(timer,10,0,352,44,"",14,green,true,true)
-    display.Name="ChallengeTimer"
-    label(loot,0,0,370,22,"REWARDS SINCE RESET",11,dim,true)
-    local list=box(loot,0,27,372,164,card,5,"ScrollingFrame")
-    list.ScrollBarThickness=4 list.ScrollBarImageColor3=accent
-    local rows={}
-    local function drawLoot(stats)
-        local keys={}
-        for name in pairs(stats.items) do table.insert(keys,name) end
-        table.sort(keys)
-        if #keys==0 then keys[1]="Waiting for rewards" end
-        for i,name in ipairs(keys) do
-            if not rows[i] then
-                rows[i]={label(list,12,6+(i-1)*28,225,26,"",13,text),
-                    label(list,238,6+(i-1)*28,117,26,"",13,green,true,true)}
-            end
-            rows[i][1].Text=name
-            rows[i][2].Text=stats.items[name] and ((stats.estimated[name] and "~ +" or "+")..stats.items[name]) or ""
+local function battleStrip(ui,t,note)
+    local strip=box(ui,0,0,336,48,side,6)
+    strip.Name="BattleStrip"
+    strip.Position=UDim2.new(1,-348,0,6)
+    strip.Active=false
+    local status=label(strip,9,1,262,23,"",12,text,true)
+    local timer=label(strip,9,23,262,22,"",11,green,true)
+    timer.Name="ChallengeTimer"
+    status.Active=false timer.Active=false
+    local stop=box(strip,276,7,53,34,raised,5,"TextButton")
+    stop.Text="Stop" stop.Name="StopQueue" stop.TextSize=12
+    stop.Font=bold stop.TextColor3=rgb(255,161,97)
+    local key=Input.InputBegan:Connect(function(i)
+        if i.KeyCode==Enum.KeyCode.RightShift and ui.Parent and not Input:GetFocusedTextBox() then
+            ui.Enabled=not ui.Enabled
         end
-        list.CanvasSize=offset(0,12+#keys*28)
-    end
-    local refreshAt=0
-    local function refresh(sample)
-        if not ui.Enabled or os.clock()<refreshAt then return end
-        refreshAt=os.clock()+0.5
-        local _,on,stats=reports.state()
-        title.Text,stage.Text=reports.details(t)
-        runs.Text=tostring(stats.runs) wins.Text=tostring(stats.wins)
-        elapsed.Text=reports.clock((sample.ended or os.clock())-sample.started)
-        hook.Text="Webhook   /   "..(on and stats.status or "Off")
-        afk.Text="Anti-AFK   /   "..idle.status.."     \226\128\162     "..(note or ("Queue pass "..(t.pass or 1)))
-        if loot.Visible then drawLoot(stats) end
-    end
-    movable(ui,win,568,340,scale,568,67,bind,true)
+    end)
     local function cleanup()
-        for _,link in ipairs(links) do link:Disconnect() end
-        links={}
+        if key then key:Disconnect() key=nil end
     end
-    return stop,display,function(msg) line.Text=msg end,refresh,cleanup
+    return stop,timer,function(msg) status.Text=msg end,cleanup
 end
 
 local function watchBattle(t)
@@ -1006,7 +941,7 @@ local function watchBattle(t)
     if not ready then return end
     local ui=Instance.new("ScreenGui")
     ui.Name=id ui.ResetOnSpawn=false ui.DisplayOrder=250 ui.Parent=pg
-    local stop,display,show,refreshPanel,cleanupPanel=battlePanel(ui,t,note)
+    local stop,display,show,cleanupPanel=battleStrip(ui,t,note)
     idle.set(ui,t.antiAFK==true,function(value)
         if value=="Input unavailable" or value=="Idle event unavailable" then
             show("Anti-AFK unavailable")
@@ -1051,7 +986,7 @@ local function watchBattle(t)
         lastClock=seconds
         local text=not deadline and "Challenge off" or due and "Challenge READY" or
             ("Challenge in "..reports.clock(seconds))
-        display.Text=text
+        display.Text=VERSION.."  /  "..(note or t.tab or "Queue").."  /  "..text
         if due then display.TextColor3=Color3.fromRGB(255,161,97) end
     end
     watchClock()
@@ -1482,7 +1417,6 @@ local function watchBattle(t)
             local watching=state=="result" or state=="returning" or state=="switch"
             task.wait(watching and 0.16 or 0.45)
             if not ui.Parent then break end
-            pcall(refreshPanel,sample)
             pcall(watchClock)
             if watching then
                 pcall(observeBalances)

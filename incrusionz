@@ -1,4 +1,4 @@
--- Anime Incursion v1.9.1 | PC | Authorized lobby and stage automation
+-- Anime Incursion v2.0.1 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -13,7 +13,7 @@
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
-local VERSION="v1.9.1"
+local VERSION="v2.0.1"
 local LOBBY=98761131900777
 local storyPlaces={[71732073312122]=true,[82880906748524]=true,[115064673448500]=true,[88028701957615]=true,[90131672664037]=true}
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -177,8 +177,8 @@ local function resultOf(o)
     elseif (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency<0.95 then
         local word=normalized(o.Text)
         if word=="victory" or word=="youwin" or word=="stageclear"
-            or word=="challengecomplete" or word=="à¸Šà¸™à¸°" or word=="à¸Šà¸±à¸¢à¸Šà¸™à¸°" then return "win" end
-        if word=="defeat" or word=="youlose" or word=="gameover" or word=="à¸žà¹ˆà¸²à¸¢à¹à¸žà¹‰" then return "loss" end
+            or word=="challengecomplete" or word=="\224\184\138\224\184\153\224\184\176" or word=="\224\184\138\224\184\177\224\184\162\224\184\138\224\184\153\224\184\176" then return "win" end
+        if word=="defeat" or word=="youlose" or word=="gameover" or word=="\224\184\158\224\185\136\224\184\178\224\184\162\224\185\129\224\184\158\224\185\137" then return "loss" end
     end
 end
 -- Half-hour slots are positions. "Chapter 8" can be slot four.
@@ -272,13 +272,33 @@ local function createReports()
         return string.format("%02d:%02d:%02d",math.floor(n/3600),math.floor(n/60)%60,n%60)
     end
     api.clock=clock
+    -- Keep the HTTP body ASCII even if the host converts strings to a legacy code page.
+    -- Escape after JSON encoding so Discord decodes these sequences exactly once.
+    local function webhookJSON(payload)
+        local raw=Http:JSONEncode(payload)
+        local out,first={},1
+        for pos,cp in utf8.codes(raw) do
+            if cp>127 then
+                if pos>first then table.insert(out,raw:sub(first,pos-1)) end
+                first=pos+(cp<2048 and 2 or cp<65536 and 3 or 4)
+                if cp<65536 then
+                    table.insert(out,string.format("\\u%04X",cp))
+                else
+                    local pair=cp-65536
+                    table.insert(out,string.format("\\u%04X\\u%04X",55296+math.floor(pair/1024),56320+pair%1024))
+                end
+            end
+        end
+        table.insert(out,raw:sub(first))
+        return table.concat(out)
+    end
     local function post(embed,messageId)
         if not url then return "Save a Discord URL first." end
         if not httpSend then return "HTTP request function unavailable." end
         local endpoint=messageId and (url.."/messages/"..messageId) or (url.."?wait=true")
         local ok,response=pcall(function()
-            return httpSend({Url=endpoint,Method=messageId and "PATCH" or "POST",Headers={["Content-Type"]="application/json"},
-                Body=Http:JSONEncode({username=not messageId and "Anime Incursion" or nil,allowed_mentions={parse={}},embeds={embed}})})
+            return httpSend({Url=endpoint,Method=messageId and "PATCH" or "POST",Headers={["Content-Type"]="application/json; charset=utf-8"},
+                Body=webhookJSON({username=not messageId and "Anime Incursion" or nil,allowed_mentions={parse={}},embeds={embed}})})
         end)
         if not ok or type(response)~="table" then return "Network error. Check Discord access." end
         local code=tonumber(response.StatusCode or response.Status or response.status_code)
@@ -297,7 +317,7 @@ local function createReports()
         return "Delivery unconfirmed / HTTP "..tostring(code or "?")
     end
     function api.test()
-        return post({title="Anime Incursion  /  Webhook test",description="à¹€à¸Šà¸·à¹ˆà¸­à¸¡à¸•à¹ˆà¸­à¸ªà¸³à¹€à¸£à¹‡à¸ˆ â€¢ à¸‚à¹‰à¸­à¸„à¸§à¸²à¸¡à¸—à¸”à¸ªà¸­à¸š à¹„à¸¡à¹ˆà¸™à¸±à¸šà¹€à¸›à¹‡à¸™à¸£à¸­à¸šà¹€à¸¥à¹ˆà¸™",color=16740143})
+        return post({title="Anime Incursion  /  Webhook test",description="\224\185\128\224\184\138\224\184\183\224\185\136\224\184\173\224\184\161\224\184\149\224\185\136\224\184\173\224\184\170\224\184\179\224\185\128\224\184\163\224\185\135\224\184\136 \226\128\162 \224\184\130\224\185\137\224\184\173\224\184\132\224\184\167\224\184\178\224\184\161\224\184\151\224\184\148\224\184\170\224\184\173\224\184\154 \224\185\132\224\184\161\224\185\136\224\184\153\224\184\177\224\184\154\224\185\128\224\184\155\224\185\135\224\184\153\224\184\163\224\184\173\224\184\154\224\185\128\224\184\165\224\185\136\224\184\153",color=16740143})
     end
 
     -- Only accept known item names on the results screen. A reward feed row
@@ -315,7 +335,7 @@ local function createReports()
     names.gem="Gems" names.experience="XP"
     local function amount(raw)
         if type(raw)~="string" then return end
-        local s=plain(raw):gsub(",",""):gsub("Ã—","x")
+        local s=plain(raw):gsub(",",""):gsub("\195\151","x")
         local n,unit=s:match("^[+x]?(%d+%.?%d*)([kmb]?)x?$")
         n=tonumber(n)
         if n and n>0 and n<1e12 then
@@ -482,11 +502,11 @@ local function createReports()
             if x==y then return a<b end
             return x<y
         end)
-        if #keys==0 then return "à¹„à¸¡à¹ˆà¸žà¸šà¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¸£à¸²à¸‡à¸§à¸±à¸¥" end
+        if #keys==0 then return "\224\185\132\224\184\161\224\185\136\224\184\158\224\184\154\224\184\130\224\185\137\224\184\173\224\184\161\224\184\185\224\184\165\224\184\163\224\184\178\224\184\135\224\184\167\224\184\177\224\184\165" end
         local out=""
         for _,k in ipairs(keys) do
-            local line=k..(estimated[k] and " â‰ˆ +" or " +")..tostring(t[k])
-            if #out+#line>960 then return out.."\nâ€¦" end
+            local line=k..(estimated[k] and " \226\137\136 +" or " +")..tostring(t[k])
+            if #out+#line>960 then return out.."\n\226\128\166" end
             out=out..(out=="" and "" or "\n")..line
         end
         return out
@@ -537,7 +557,7 @@ local function createReports()
         return result,tonumber(me:GetAttribute("Level"))
     end
     local function numberText(n)
-        if n==nil then return "à¸¢à¸±à¸‡à¸­à¹ˆà¸²à¸™à¹„à¸¡à¹ˆà¹„à¸”à¹‰" end
+        if n==nil then return "\224\184\162\224\184\177\224\184\135\224\184\173\224\185\136\224\184\178\224\184\153\224\185\132\224\184\161\224\185\136\224\185\132\224\184\148\224\185\137" end
         return (string.format("%.0f",n):reverse():gsub("(%d%d%d)","%1,"):reverse():gsub("^,",""))
     end
     local function bagField(wanted,fromLobby)
@@ -552,13 +572,13 @@ local function createReports()
         local out,missing="",false
         for _,k in ipairs(keys) do
             if net[k]==nil then missing=true end
-            local name=k=="XP" and (level and "XP (Lv. "..math.floor(level)..")" or "XP (à¹€à¸¥à¹€à¸§à¸¥à¸›à¸±à¸ˆà¸ˆà¸¸à¸šà¸±à¸™)") or k
+            local name=k=="XP" and (level and "XP (Lv. "..math.floor(level)..")" or "XP (\224\185\128\224\184\165\224\185\128\224\184\167\224\184\165\224\184\155\224\184\177\224\184\136\224\184\136\224\184\184\224\184\154\224\184\177\224\184\153)") or k
             local line=name.."  "..numberText(net[k])
-            if #out+#line>960 then out=out.."\nâ€¦" break end
+            if #out+#line>960 then out=out.."\n\226\128\166" break end
             out=out..(out=="" and "" or "\n")..line
         end
-        if out=="" then out="à¹„à¸¡à¹ˆà¸žà¸šà¸£à¸²à¸¢à¸à¸²à¸£à¸£à¸²à¸‡à¸§à¸±à¸¥à¹ƒà¸«à¹‰à¸•à¸£à¸§à¸ˆà¸¢à¸­à¸”" end
-        return {name="à¸¢à¸­à¸”à¸„à¸‡à¹€à¸«à¸¥à¸·à¸­à¹ƒà¸™à¸à¸£à¸°à¹€à¸›à¹‹à¸²"..(fromLobby and " â€¢ à¹€à¸¡à¸·à¹ˆà¸­à¸à¸¥à¸±à¸šà¸¥à¹‡à¸­à¸šà¸šà¸µà¹‰" or " â€¢ à¸«à¸¥à¸±à¸‡à¸ˆà¸šà¸”à¹ˆà¸²à¸™"),
+        if out=="" then out="\224\185\132\224\184\161\224\185\136\224\184\158\224\184\154\224\184\163\224\184\178\224\184\162\224\184\129\224\184\178\224\184\163\224\184\163\224\184\178\224\184\135\224\184\167\224\184\177\224\184\165\224\185\131\224\184\171\224\185\137\224\184\149\224\184\163\224\184\167\224\184\136\224\184\162\224\184\173\224\184\148" end
+        return {name="\224\184\162\224\184\173\224\184\148\224\184\132\224\184\135\224\185\128\224\184\171\224\184\165\224\184\183\224\184\173\224\185\131\224\184\153\224\184\129\224\184\163\224\184\176\224\185\128\224\184\155\224\185\139\224\184\178"..(fromLobby and " \226\128\162 \224\185\128\224\184\161\224\184\183\224\185\136\224\184\173\224\184\129\224\184\165\224\184\177\224\184\154\224\184\165\224\185\135\224\184\173\224\184\154\224\184\154\224\184\181\224\185\137" or " \226\128\162 \224\184\171\224\184\165\224\184\177\224\184\135\224\184\136\224\184\154\224\184\148\224\185\136\224\184\178\224\184\153"),
             value=out,inline=false},missing
     end
     local pendingPath=prefix.."balance_updates.json"
@@ -608,10 +628,11 @@ local function createReports()
         local chapter=tonumber(slot and slot.chapter or t.chapter) or 1
         local diff=safe(t.difficulty) or "Default"
         local meter=tonumber(t.meter)
-        local title=g..(mode and (" â€¢ "..mode) or "")
-        local info=world.." â€¢ Chapter "..chapter.." â€¢ "..diff..(meter and (" â€¢ "..meter.."%") or "")
+        local title=g..(mode and (" \226\128\162 "..mode) or "")
+        local info=world.." \226\128\162 Chapter "..chapter.." \226\128\162 "..diff..(meter and (" \226\128\162 "..meter.."%") or "")
         return title,info,g
     end
+    api.details=details
     function api.record(t,x,s)
         if t.logged or (t.matchId and t.matchId==stats.last) then t.logged=true return end
         local ok,items,est,durationSec=pcall(extract,x,s.back)
@@ -634,7 +655,7 @@ local function createReports()
         local seconds=durationSec or math.max(0,math.floor((x.ended or os.clock())-x.started+0.5))
         local title,stage,g=details(t)
         if x.switch and (g=="Legend" or g=="Story") then
-            stage=stage.."\nâ± Challenge à¸£à¸µà¹€à¸‹à¸•à¹à¸¥à¹‰à¸§ â€¢ à¸£à¸­à¸à¸¥à¸±à¸š Lobby"
+            stage=stage.."\n\226\143\177 Challenge \224\184\163\224\184\181\224\185\128\224\184\139\224\184\149\224\185\129\224\184\165\224\185\137\224\184\167 \226\128\162 \224\184\163\224\184\173\224\184\129\224\184\165\224\184\177\224\184\154 Lobby"
         end
         local won=s.outcome=="win"
         local automatic=s.outcome=="auto"
@@ -653,14 +674,14 @@ local function createReports()
         t.logged=true
         write(statsFile,stats)
         if not enabled then return end
-        local embed={title=(automatic and "ðŸ”„ Auto Play â€¢ à¸ˆà¸šà¸£à¸­à¸š" or won and "âœ… Victory" or "âŒ Defeat").."  â€¢  "..title,description=stage,
+        local embed={title=(automatic and "\240\159\148\132 Auto Play \226\128\162 \224\184\136\224\184\154\224\184\163\224\184\173\224\184\154" or won and "\226\156\133 Victory" or "\226\157\140 Defeat").."  \226\128\162  "..title,description=stage,
             color=automatic and 3839472 or won and 4438940 or 15355217,fields={
-                {name="à¹€à¸§à¸¥à¸²à¹ƒà¸™à¸”à¸±à¸™",value=(durationSec and "" or "â‰ˆ ")..clock(seconds),inline=true},
-                {name="à¹€à¸§à¸¥à¸²à¸£à¸§à¸¡à¹ƒà¸™à¸”à¸±à¸™",value=(stats.approxTime and "â‰ˆ " or "")..clock(stats.seconds),inline=true},
-                {name="à¸ˆà¸³à¸™à¸§à¸™à¸£à¸­à¸š",value="à¸—à¸±à¹‰à¸‡à¸«à¸¡à¸” "..stats.runs.." â€¢ "..g.." "..stats.counts[g],inline=true},
-                {name="à¸ªà¸–à¸´à¸•à¸´à¸£à¸§à¸¡",value="à¸Šà¸™à¸° "..stats.wins.."  â€¢  à¹à¸žà¹‰ "..(stats.runs-stats.wins-stats.auto).."  â€¢  Auto Play "..stats.auto.."  â€¢  à¸„à¸´à¸§à¸£à¸­à¸šà¸—à¸µà¹ˆ "..(tonumber(t.pass) or 1)},
-                {name="à¸£à¸²à¸‡à¸§à¸±à¸¥à¸£à¸­à¸šà¸™à¸µà¹‰",value=rewardList(items,est),inline=true},
-                {name="à¸£à¸²à¸‡à¸§à¸±à¸¥à¸ªà¸°à¸ªà¸¡à¸•à¸±à¹‰à¸‡à¹à¸•à¹ˆà¸£à¸µà¹€à¸‹à¹‡à¸•",value=rewardList(stats.items,stats.estimated),inline=true}
+                {name="\224\185\128\224\184\167\224\184\165\224\184\178\224\185\131\224\184\153\224\184\148\224\184\177\224\184\153",value=(durationSec and "" or "\226\137\136 ")..clock(seconds),inline=true},
+                {name="\224\185\128\224\184\167\224\184\165\224\184\178\224\184\163\224\184\167\224\184\161\224\185\131\224\184\153\224\184\148\224\184\177\224\184\153",value=(stats.approxTime and "\226\137\136 " or "")..clock(stats.seconds),inline=true},
+                {name="\224\184\136\224\184\179\224\184\153\224\184\167\224\184\153\224\184\163\224\184\173\224\184\154",value="\224\184\151\224\184\177\224\185\137\224\184\135\224\184\171\224\184\161\224\184\148 "..stats.runs.." \226\128\162 "..g.." "..stats.counts[g],inline=true},
+                {name="\224\184\170\224\184\150\224\184\180\224\184\149\224\184\180\224\184\163\224\184\167\224\184\161",value="\224\184\138\224\184\153\224\184\176 "..stats.wins.."  \226\128\162  \224\185\129\224\184\158\224\185\137 "..(stats.runs-stats.wins-stats.auto).."  \226\128\162  Auto Play "..stats.auto.."  \226\128\162  \224\184\132\224\184\180\224\184\167\224\184\163\224\184\173\224\184\154\224\184\151\224\184\181\224\185\136 "..(tonumber(t.pass) or 1)},
+                {name="\224\184\163\224\184\178\224\184\135\224\184\167\224\184\177\224\184\165\224\184\163\224\184\173\224\184\154\224\184\153\224\184\181\224\185\137",value=rewardList(items,est),inline=true},
+                {name="\224\184\163\224\184\178\224\184\135\224\184\167\224\184\177\224\184\165\224\184\170\224\184\176\224\184\170\224\184\161\224\184\149\224\184\177\224\185\137\224\184\135\224\185\129\224\184\149\224\185\136\224\184\163\224\184\181\224\185\128\224\184\139\224\185\135\224\184\149",value=rewardList(stats.items,stats.estimated),inline=true}
             }}
         x.pending=true x.sentAt=os.clock()
         local runId,target=t.matchId,hookId()
@@ -694,7 +715,7 @@ end
 local reports=createReports()
 
 -- Click the center of a live, visible button. Never cache screen coordinates.
-local function press(b)
+local function pressVisible(b)
     if not b or not b.Parent or not visible(b) or b.Active==false or b.Interactable==false then
         return false,"Button not ready"
     end
@@ -715,6 +736,21 @@ local function press(b)
     task.wait(0.075)
     vim:SendMouseButtonEvent(x,y,0,false,game,0)
     return true
+end
+-- Keep a moved dashboard from intercepting a game button or its click.
+local function press(b)
+    local overlay=pg:FindFirstChild(battleGui)
+    local panel=overlay and overlay:FindFirstChild("DungeonWindow")
+    if not panel or not overlay.Enabled or not b then return pressVisible(b) end
+    local p,size=panel.AbsolutePosition,panel.AbsoluteSize
+    local x=b.AbsolutePosition.X+b.AbsoluteSize.X/2
+    local y=b.AbsolutePosition.Y+b.AbsoluteSize.Y/2
+    if x<p.X or y<p.Y or x>p.X+size.X or y>p.Y+size.Y then return pressVisible(b) end
+    panel.Visible=false
+    local ok,result,why=pcall(pressVisible,b)
+    if panel.Parent then panel.Visible=true end
+    if not ok then return false,"Game button unavailable" end
+    return result,why
 end
 local function readTile(holder)
     local b=holder:FindFirstChild("Card")
@@ -750,7 +786,9 @@ local function readRow(chapters)
 end
 local function scan()
     local s={}
+    local overlay=pg:FindFirstChild(battleGui)
     for _,o in ipairs(pg:GetDescendants()) do
+        if not (overlay and o:IsDescendantOf(overlay)) then
         if o.Name:match("^Row_") and o.Parent and o.Parent.Name=="Feed" and o:FindFirstChild("Amount") then
             s.feed=o.Parent
         end
@@ -785,12 +823,180 @@ local function scan()
                 if k=="start" then s.start=b end
             end
         end
+        end
     end
     return s
 end
 
 -- Result -> Choose Stage -> first available card -> Create Room -> Private -> Start.
 -- A ticket travels with the queue when Roblox loads another battle place.
+-- PC interface. All coordinates below are in the unscaled window.
+local rgb=Color3.fromRGB
+local base,side,card,raised=rgb(50,53,59),rgb(44,46,50),rgb(64,68,76),rgb(78,83,93)
+local text,dim,accent,green=rgb(247,248,251),rgb(191,196,206),rgb(255,111,47),rgb(119,225,179)
+local font,bold=Enum.Font.Gotham,Enum.Font.GothamBold
+local function new(kind,parent,props)
+    local obj=Instance.new(kind)
+    for k,v in pairs(props) do obj[k]=v end
+    obj.Parent=parent
+    return obj
+end
+local offset=UDim2.fromOffset
+local function box(parent,x,y,w,h,color,radius,kind)
+    local obj=new(kind or "Frame",parent,{Position=offset(x,y),Size=offset(w,h),
+        BackgroundColor3=color or base,BackgroundTransparency=color and 0 or 1,BorderSizePixel=0})
+    if radius then new("UICorner",obj,{CornerRadius=UDim.new(0,radius)}) end
+    return obj
+end
+local function label(parent,x,y,w,h,s,size,color,heavy,center)
+    return new("TextLabel",parent,{Position=offset(x,y),Size=offset(w,h),BackgroundTransparency=1,
+        Font=heavy and bold or font,Text=s,TextColor3=color or text,TextSize=size or 14,
+        TextXAlignment=center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+        TextTruncate=Enum.TextTruncate.AtEnd})
+end
+local function button(parent,x,y,w,h,s,fn,color)
+    local b=box(parent,x,y,w,h,color or raised,5,"TextButton")
+    b.Text=s b.TextColor3=text b.TextSize=13 b.Font=bold b.AutoButtonColor=true
+    b.TextTruncate=Enum.TextTruncate.AtEnd
+    b.Activated:Connect(fn)
+    return b
+end
+-- The edge grips stay inside the viewport even at the smallest scale.
+local function movable(root,win,w,h,scale,headerWidth,headerHeight,bind,battle)
+    local startX,startY,px,py,cx,cy
+    local function fit(x,y)
+        local cam=workspace.CurrentCamera
+        if not cam then return end
+        local v=cam.ViewportSize
+        local width,height=math.max(1,v.X),math.max(1,v.Y-66)
+        scale.Scale=math.max(0.01,math.min(1,(width-14)/w,(height-14)/h))
+        local hx,hy=w*scale.Scale/2,h*scale.Scale/2
+        cx=math.clamp(x or (battle and width-hx-18 or width/2),hx,math.max(hx,width-hx))
+        cy=math.clamp(y or (battle and hy+16 or height/2),hy,math.max(hy,height-hy))
+        win.Position=offset(cx,cy)
+    end
+    local function grip(name,x,y,width,height)
+        local g=box(win,x,y,width,height)
+        g.Name=name g.Active=true g.ZIndex=20
+        bind(g.InputBegan,function(input)
+            if input.UserInputType==Enum.UserInputType.MouseButton1 and root.Enabled then
+                startX,startY=input.Position.X,input.Position.Y
+                px,py=cx,cy
+            end
+        end)
+    end
+    fit()
+    grip("HeaderGrip",8,8,headerWidth-16,headerHeight-8)
+    grip("TopGrip",0,0,w,8)
+    grip("BottomGrip",0,h-8,w,8)
+    grip("LeftGrip",0,8,8,h-16)
+    grip("RightGrip",w-8,8,8,h-16)
+    if workspace.CurrentCamera then
+        bind(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"),function() fit(cx,cy) end)
+    end
+    bind(Input.InputChanged,function(i)
+        if startX and root.Enabled and i.UserInputType==Enum.UserInputType.MouseMovement then
+            fit(px+i.Position.X-startX,py+i.Position.Y-startY)
+        end
+    end)
+    bind(Input.InputEnded,function(i)
+        if i.UserInputType==Enum.UserInputType.MouseButton1 then startX=nil end
+    end)
+    bind(Input.InputBegan,function(i)
+        if i.KeyCode==Enum.KeyCode.RightShift and not Input:GetFocusedTextBox() then
+            root.Enabled=not root.Enabled startX=nil
+        end
+    end)
+end
+
+local function battlePanel(ui,t,note)
+    local links={}
+    local function bind(signal,fn) table.insert(links,signal:Connect(fn)) end
+    local win=box(ui,0,0,568,340,base,8)
+    win.Name="DungeonWindow" win.Active=true win.AnchorPoint=Vector2.new(0.5,0.5)
+    local scale=new("UIScale",win,{Scale=1})
+    new("UIStroke",win,{Color=raised,Thickness=1})
+    box(win,0,0,164,340,side,8)
+    box(win,156,0,8,340,side)
+    label(win,17,14,139,26,"INCURSION",20,text,true)
+    label(win,18,41,140,18,VERSION.."   /   DUNGEON",11,accent,true)
+    local title=label(win,182,14,368,26,"",17,text,true)
+    local stage=label(win,182,39,370,23,"",12,dim)
+    local overview=box(win,180,76,372,193)
+    local loot=box(win,180,76,372,193)
+    local tabs={}
+    local function selectTab(n)
+        overview.Visible=n==1 loot.Visible=n==2
+        for i,b in ipairs(tabs) do b.BackgroundColor3=i==n and accent or side end
+    end
+    for i,name in ipairs({"Overview","Rewards"}) do
+        local index=i
+        tabs[i]=button(win,9,76+(i-1)*45,146,40,name,function() selectTab(index) end)
+    end
+    selectTab(1)
+    box(win,17,184,130,1,raised)
+    label(win,17,196,132,17,"ACTIVE PROFILE",10,dim,true)
+    label(win,17,214,132,23,t.profile and t.profile~="" and t.profile or "Unsaved",14,text,true)
+    label(win,17,250,138,20,"Right Shift  /  Hide",11,dim)
+    local stop=box(win,15,282,134,40,raised,5,"TextButton")
+    stop.Name="StopQueue" stop.Text="Stop Queue" stop.TextSize=14
+    stop.Font=bold stop.TextColor3=rgb(255,159,107)
+    local status=box(overview,0,0,372,54,card,6)
+    box(status,14,23,8,8,green,4)
+    local line=label(status,32,3,330,48,"",13,text,true)
+    line.TextWrapped=true line.TextTruncate=Enum.TextTruncate.None
+    local function metric(x,w,caption)
+        local tile=box(overview,x,63,w,71,card,6)
+        label(tile,10,6,w-16,21,caption,10,dim,true)
+        return label(tile,10,28,w-14,32,"",18,text,true)
+    end
+    local elapsed=metric(0,130,"ROUND TIME")
+    local runs=metric(138,111,"TOTAL RUNS")
+    local wins=metric(257,115,"WINS")
+    local hook=label(overview,1,143,369,22,"",12,dim)
+    local afk=label(overview,1,165,369,22,"",12,dim)
+    local timer=box(win,180,278,372,44,side,6)
+    local display=label(timer,10,0,352,44,"",14,green,true,true)
+    display.Name="ChallengeTimer"
+    label(loot,0,0,370,22,"REWARDS SINCE RESET",11,dim,true)
+    local list=box(loot,0,27,372,164,card,5,"ScrollingFrame")
+    list.ScrollBarThickness=4 list.ScrollBarImageColor3=accent
+    local rows={}
+    local function drawLoot(stats)
+        local keys={}
+        for name in pairs(stats.items) do table.insert(keys,name) end
+        table.sort(keys)
+        if #keys==0 then keys[1]="Waiting for rewards" end
+        for i,name in ipairs(keys) do
+            if not rows[i] then
+                rows[i]={label(list,12,6+(i-1)*28,225,26,"",13,text),
+                    label(list,238,6+(i-1)*28,117,26,"",13,green,true,true)}
+            end
+            rows[i][1].Text=name
+            rows[i][2].Text=stats.items[name] and ((stats.estimated[name] and "~ +" or "+")..stats.items[name]) or ""
+        end
+        list.CanvasSize=offset(0,12+#keys*28)
+    end
+    local refreshAt=0
+    local function refresh(sample)
+        if not ui.Enabled or os.clock()<refreshAt then return end
+        refreshAt=os.clock()+0.5
+        local _,on,stats=reports.state()
+        title.Text,stage.Text=reports.details(t)
+        runs.Text=tostring(stats.runs) wins.Text=tostring(stats.wins)
+        elapsed.Text=reports.clock((sample.ended or os.clock())-sample.started)
+        hook.Text="Webhook   /   "..(on and stats.status or "Off")
+        afk.Text="Anti-AFK   /   "..idle.status.."     \226\128\162     "..(note or ("Queue pass "..(t.pass or 1)))
+        if loot.Visible then drawLoot(stats) end
+    end
+    movable(ui,win,568,340,scale,568,67,bind,true)
+    local function cleanup()
+        for _,link in ipairs(links) do link:Disconnect() end
+        links={}
+    end
+    return stop,display,function(msg) line.Text=msg end,refresh,cleanup
+end
+
 local function watchBattle(t)
     if not t or t.phase~="out" then return end
     if not t.single and (type(t.reset)~="number" or not slotOf(t.id) or type(t.slots)~="table" or #t.slots~=5) then return end
@@ -800,12 +1006,7 @@ local function watchBattle(t)
     if not ready then return end
     local ui=Instance.new("ScreenGui")
     ui.Name=id ui.ResetOnSpawn=false ui.DisplayOrder=250 ui.Parent=pg
-    local stop=Instance.new("TextButton")
-    stop.Size=UDim2.fromOffset(378,34) stop.Position=UDim2.new(1,-395,0,8)
-    stop.BackgroundColor3=Color3.fromRGB(50,53,59) stop.TextColor3=Color3.fromRGB(255,161,97)
-    stop.Font=Enum.Font.GothamBold stop.TextSize=12 stop.Parent=ui
-    Instance.new("UICorner",stop).CornerRadius=UDim.new(0,6)
-    local function show(msg) stop.Text=(note or (t.single and "Queue" or "x5")).."  /  "..msg.."  /  Stop" end
+    local stop,display,show,refreshPanel,cleanupPanel=battlePanel(ui,t,note)
     idle.set(ui,t.antiAFK==true,function(value)
         if value=="Input unavailable" or value=="Idle event unavailable" then
             show("Anti-AFK unavailable")
@@ -841,13 +1042,6 @@ local function watchBattle(t)
     end
     t.nextReset=deadline
     local due=false
-    local display=Instance.new("TextLabel")
-    display.Name="ChallengeTimer"
-    display.Size=UDim2.fromOffset(378,26) display.Position=UDim2.new(1,-395,0,45)
-    display.BackgroundColor3=Color3.fromRGB(40,43,48)
-    display.TextColor3=Color3.fromRGB(119,225,179)
-    display.Font=Enum.Font.GothamBold display.TextSize=12 display.Parent=ui
-    Instance.new("UICorner",display).CornerRadius=UDim.new(0,6)
     local lastClock
     local function watchClock()
         local now=workspace:GetServerTimeNow()
@@ -857,7 +1051,7 @@ local function watchBattle(t)
         lastClock=seconds
         local text=not deadline and "Challenge off" or due and "Challenge READY" or
             ("Challenge in "..reports.clock(seconds))
-        display.Text=VERSION.."  /  "..(t.tab or "Queue").."  /  "..text
+        display.Text=text
         if due then display.TextColor3=Color3.fromRGB(255,161,97) end
     end
     watchClock()
@@ -899,7 +1093,7 @@ local function watchBattle(t)
         assert(putTicket(t),"Could not save progress")
     end
     stop.Activated:Connect(function()
-        idle.stop()
+        cleanupPanel() idle.stop()
         t.stopped=true t.autoExecute=false t.once=nil t.phase="return" putTicket(t)
         ui:Destroy()
     end)
@@ -1052,7 +1246,7 @@ local function watchBattle(t)
     local failure=Teleport.TeleportInitFailed:Connect(function(player,_,_,place)
         if player==me and (not place or place==LOBBY) then travelFailed(travel.serial) end
     end)
-    ui.Destroying:Connect(function() idle.stop() failure:Disconnect() end)
+    ui.Destroying:Connect(function() cleanupPanel() idle.stop() failure:Disconnect() end)
     local function leaveForChallenge(s)
         if not ui.Parent or t.stopped or state~="switch" then return end
         if sample.pending and os.clock()-sample.sentAt<4 then
@@ -1288,6 +1482,7 @@ local function watchBattle(t)
             local watching=state=="result" or state=="returning" or state=="switch"
             task.wait(watching and 0.16 or 0.45)
             if not ui.Parent then break end
+            pcall(refreshPanel,sample)
             pcall(watchClock)
             if watching then
                 pcall(observeBalances)
@@ -1941,37 +2136,6 @@ local function edit(fn)
     report("Queue updated. Check to preview the next stage.")
 end
 
--- PC interface. All coordinates below are in the unscaled window.
-local rgb=Color3.fromRGB
-local base,side,card,raised=rgb(50,53,59),rgb(44,46,50),rgb(64,68,76),rgb(78,83,93)
-local text,dim,accent,green=rgb(247,248,251),rgb(191,196,206),rgb(255,111,47),rgb(119,225,179)
-local font,bold=Enum.Font.Gotham,Enum.Font.GothamBold
-local function new(kind,parent,props)
-    local obj=Instance.new(kind)
-    for k,v in pairs(props) do obj[k]=v end
-    obj.Parent=parent
-    return obj
-end
-local offset=UDim2.fromOffset
-local function box(parent,x,y,w,h,color,radius,kind)
-    local obj=new(kind or "Frame",parent,{Position=offset(x,y),Size=offset(w,h),
-        BackgroundColor3=color or base,BackgroundTransparency=color and 0 or 1,BorderSizePixel=0})
-    if radius then new("UICorner",obj,{CornerRadius=UDim.new(0,radius)}) end
-    return obj
-end
-local function label(parent,x,y,w,h,s,size,color,heavy,center)
-    return new("TextLabel",parent,{Position=offset(x,y),Size=offset(w,h),BackgroundTransparency=1,
-        Font=heavy and bold or font,Text=s,TextColor3=color or text,TextSize=size or 14,
-        TextXAlignment=center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
-        TextTruncate=Enum.TextTruncate.AtEnd})
-end
-local function button(parent,x,y,w,h,s,fn,color)
-    local b=box(parent,x,y,w,h,color or raised,5,"TextButton")
-    b.Text=s b.TextColor3=text b.TextSize=13 b.Font=bold b.AutoButtonColor=true
-    b.TextTruncate=Enum.TextTruncate.AtEnd
-    b.Activated:Connect(fn)
-    return b
-end
 local function toggle(parent,x,y,fn)
     local b=button(parent,x,y,48,34,"",fn)
     b.BackgroundTransparency=1
@@ -2007,37 +2171,7 @@ do
     label(badge,0,0,53,21,VERSION,12,accent,true,true).Name="Version"
 end
 label(window,21,41,168,19,"Dungeon queue   /   PC",12,dim)
-local drag=box(window,0,0,201,73)
-drag.Active=true
-local dragAt,startPos
-local function fit(point)
-    local camera=workspace.CurrentCamera
-    if not camera then return end
-    local v=camera.ViewportSize
-    scale.Scale=math.min(1,(v.X-20)/W,(v.Y-88)/H)
-    if scale.Scale<=0 then scale.Scale=0.4 end
-    local hx,hy=W*scale.Scale/2,H*scale.Scale/2
-    local px,py=point and point.X or v.X/2,point and point.Y or v.Y/2
-    window.Position=offset(math.clamp(px,hx,math.max(hx,v.X-hx)),math.clamp(py,hy,math.max(hy,v.Y-64-hy)))
-end
-fit()
-if workspace.CurrentCamera then listen(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"),function() fit() end) end
-listen(drag.InputBegan,function(i)
-    if i.UserInputType==Enum.UserInputType.MouseButton1 then
-        dragAt=i.Position startPos=Vector2.new(window.Position.X.Offset,window.Position.Y.Offset)
-    end
-end)
-listen(Input.InputChanged,function(i)
-    if dragAt and i.UserInputType==Enum.UserInputType.MouseMovement then
-        fit(startPos+Vector2.new(i.Position.X-dragAt.X,i.Position.Y-dragAt.Y))
-    end
-end)
-listen(Input.InputEnded,function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then dragAt=nil end end)
-listen(Input.InputBegan,function(i)
-    if i.KeyCode==Enum.KeyCode.RightShift and not Input:GetFocusedTextBox() then
-        gui.Enabled=not gui.Enabled dragAt=nil
-    end
-end)
+movable(gui,window,W,H,scale,201,73,listen,false)
 
 local page,panels,nav=1,{},{}
 for i,name in ipairs({"Challenge","Story","Legend","Priority","Config","Webhook"}) do
@@ -2502,7 +2636,7 @@ local function buildWebhook(parent)
         badge.Text=not saved and "No URL" or not canSend and "HTTP unavailable" or on and "Active" or "URL saved"
         badge.TextColor3=on and canSend and green or dim
         total.Text=string.format("%d runs  /  %d wins  /  %d losses  /  %d auto",stats.runs,stats.wins,stats.runs-stats.wins-stats.auto,stats.auto)
-        groups.Text=string.format("Challenge %d    â€¢    Story %d    â€¢    Legend %d",
+        groups.Text=string.format("Challenge %d    \226\128\162    Story %d    \226\128\162    Legend %d",
             stats.counts.Challenge or 0,stats.counts.Story or 0,stats.counts.Legend or 0)
         elapsed.Text="Dungeon time   /   "..(stats.approxTime and "~ " or "")..reports.clock(stats.seconds)
         last.Text="Last report   /   "..tostring(stats.status)

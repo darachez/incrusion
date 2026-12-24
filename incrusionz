@@ -1,4 +1,4 @@
--- Anime Incursion v2.0.2 | PC | Authorized lobby and stage automation
+-- Anime Incursion v2.0.3 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -10,10 +10,11 @@
 -- Config > Anti-AFK is opt-in and shared by all profiles on this account.
 -- Keep monitoring results until the lobby loads, even on a failed or delayed transfer.
 -- The battle timer tracks the server deadline independently of webhook delivery.
+-- Replay fixed solo Story/Legend jobs in-place until Stop or a scheduled switch.
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
-local VERSION="v2.0.2"
+local VERSION="v2.0.3"
 local LOBBY=98761131900777
 local storyPlaces={[71732073312122]=true,[82880906748524]=true,[115064673448500]=true,[88028701957615]=true,[90131672664037]=true}
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -814,6 +815,13 @@ local function scan()
                     if s.autoTile and s.autoTile~=b then s.unclearAuto=true end
                     s.autoTile=b
                 end
+                if k=="replay" or name=="replay" or name=="replaybutton" then
+                    s.replay=b
+                end
+                if raw and (k=="replay" or name=="replay" or name=="replaybutton" or b==s.replay) then
+                    local votes=plain(raw):match("(%d+)/%d+")
+                    if votes and tonumber(votes)>0 then s.voted=true end
+                end
                 if k=="choosestage" or name=="choosestage" then s.choose=b end
                 if k=="returntolobby" or k=="backtolobby" or name=="returntolobby" then s.back=b end
                 if k=="halfhourlychallenge" then s.group=b end
@@ -1074,7 +1082,8 @@ local function watchBattle(t)
     local travel={armed=false,serial=0,readyAt=0,attempts=0}
     local function nextReplay()
         local last=sample
-        sample=reports.newSample(last,last.ended or os.clock())
+        sample=reports.newSample(last,last.replayAt or last.ended or os.clock())
+        if last.replayAt and last.outcome=="win" then t.pass=(tonumber(t.pass) or 1)+1 end
         t.logged=false t.matchId=Http:GenerateGUID(false)
         touched={}
         if travel.armed then
@@ -1085,7 +1094,7 @@ local function watchBattle(t)
         end
         t.phase="out" t.result=nil
         local _,on,totals=reports.state()
-        setState("result","Auto Play #"..totals.runs.." / "..(on and totals.status or "Reports off"))
+        setState("result",(last.replayAt and "Replay #" or "Auto Play #")..totals.runs.." / "..(on and totals.status or "Reports off"))
         sample.lastStatus=totals.status
         save()
     end
@@ -1245,9 +1254,14 @@ local function watchBattle(t)
             if not pg:FindFirstChild("RewardFeed") then pcall(reports.poll,x) end
         end
         local stamp=os.clock()
-        if s.outcome or (not travel.armed and (s.back or s.choose)) then x.lastPanel=stamp end
+        if s.outcome or (not travel.armed and (s.back or s.choose or s.replay)) then x.lastPanel=stamp end
         if t.logged then
-            if not (s.outcome or (not travel.armed and (s.back or s.choose)) or s.row or s.private or s.public) and
+            if sample.replayAt and not (s.outcome or s.replay or s.choose) then
+                if stamp-(sample.lastVote or sample.replayAt)>=0.65 then nextReplay() end
+                return
+            end
+            if sample.replayAt then sample.lastVote=stamp end
+            if not (s.outcome or (not travel.armed and (s.back or s.choose or s.replay)) or s.row or s.private or s.public) and
                 stamp-(x.lastPanel or x.ended or x.started)>=1 and
                 stamp-(x.changed or x.ended or x.started)>=0.85 then
                 nextReplay()
@@ -1321,8 +1335,29 @@ local function watchBattle(t)
             reportRound(s)
             if state=="switch" then leaveForChallenge(s) return end
             if state=="returning" then return end
-            if not (s.outcome and s.back) then stable=nil return end
+            if not (s.outcome and (s.back or s.replay)) then stable=nil return end
             if not steady(s.outcome..(current or t.id)) or not t.logged then return end
+            if t.single and (t.tab=="Story" or t.tab=="Legend") then
+                if resetDue() then
+                    t.result=s.outcome t.phase="return"
+                    save()
+                    setState("switch","Challenge ready - returning")
+                    leaveForChallenge(s)
+                    return
+                end
+                if t.replayHere or s.outcome=="loss" then
+                    if s.replay then
+                        if s.voted or clickOnce("Replay",s.replay) then
+                            sample.replayAt=os.clock()
+                            setState("returning","Replay - waiting for next round")
+                        end
+                        return
+                    end
+                    -- Allow late-loading controls to appear before the lobby fallback.
+                    if os.clock()-sample.ended<3 then return end
+                end
+            end
+            if not s.back then return end
             if sample.pending and os.clock()-sample.sentAt<4 then
                 show("Sending Discord report...") return
             end
@@ -1622,7 +1657,7 @@ if resumeRound then
     if type(ticket.finished)=="table" then finished=ticket.finished end
     if type(ticket.resultsByWindow)=="table" then resultsByWindow=ticket.resultsByWindow end
     if ticket.single then
-        if ticket.result=="win" and not (ticket.key and ticket.restoreKey==ticket.key) then
+        if ticket.result=="win" and not ticket.replayHere and not (ticket.key and ticket.restoreKey==ticket.key) then
             if ticket.key then finished[ticket.key]=true
             else resultsByWindow[ticket.id]=ticket.window end
         end
@@ -1712,12 +1747,14 @@ local function plan(progress,cs,time)
         end
     end
     local first,waitFor,repeatPick,restoreJob
+    local fixedJobs,challengeReady=0,false
     local schedule={times={}}
     local promoted
     local function consider(r)
         if not r then return end
         if r.expires then
             -- consider() visits only enabled jobs, in the user's challenge order.
+            if not r.reason or r.reason=="No data" then challengeReady=true end
             local before=tonumber(rotation[r.id])
             local due=before and before<=time
             schedule.nextReset=math.min(schedule.nextReset or r.expires,r.expires)
@@ -1742,6 +1779,8 @@ local function plan(progress,cs,time)
                 elseif g=="Challenge" then consider(rows[job.id])
                 else
                     local r=inspect(job.id,progress,cs,time,job)
+                    fixedJobs=fixedJobs+1
+                    r.fixed=job.chapter~=0
                     r.key=keyOf(job)
                     rows[r.key]=r
                     if resumeRound and ticket.restoreKey==r.key and not r.reason then restoreJob=r end
@@ -1758,6 +1797,8 @@ local function plan(progress,cs,time)
         first=repeatPick
         first.newPass=true
     end
+    -- A single fixed farm stays in-place. Preserve multi-job order and Next Chapter.
+    if first and first.fixed and fixedJobs==1 and not challengeReady then first.replayHere=true end
     return rows,first,waitFor or 60,done,reset,schedule
 end
 
@@ -1988,7 +2029,7 @@ local function tickQueue(token,preview)
         chapter=pick.act or pick.chapter,difficulty=pick.diff,meter=pick.meter,
         place=pick.place or config.PlaceFor(catalog[pick.id],pick.chapter),
         id=pick.id,window=pick.window or 0,profile=active,settings=clean(profile),
-        key=pick.key,finished=finished,dirty=dirty,tab=pick.tab,resultsByWindow=resultsByWindow}
+        replayHere=pick.replayHere,key=pick.key,finished=finished,dirty=dirty,tab=pick.tab,resultsByWindow=resultsByWindow}
     if profile.half and slotOf(pick.id) then
         trip.slots={} trip.reset=pick.expires
         for i,id in ipairs(half) do

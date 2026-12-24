@@ -1,4 +1,4 @@
--- Anime Incursion v1.9 | PC | Authorized lobby and stage automation
+-- Anime Incursion v1.9.1 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -13,6 +13,7 @@
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
+local VERSION="v1.9.1"
 local LOBBY=98761131900777
 local storyPlaces={[71732073312122]=true,[82880906748524]=true,[115064673448500]=true,[88028701957615]=true,[90131672664037]=true}
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -856,7 +857,7 @@ local function watchBattle(t)
         lastClock=seconds
         local text=not deadline and "Challenge off" or due and "Challenge READY" or
             ("Challenge in "..reports.clock(seconds))
-        display.Text="v1.9  /  "..(t.tab or "Queue").."  /  "..text
+        display.Text=VERSION.."  /  "..(t.tab or "Queue").."  /  "..text
         if due then display.TextColor3=Color3.fromRGB(255,161,97) end
     end
     watchClock()
@@ -1999,7 +2000,12 @@ local scale=new("UIScale",window,{Scale=1})
 new("UIStroke",window,{Color=raised,Thickness=1})
 box(window,0,0,202,H,side,7)
 box(window,193,0,9,H,side)
-label(window,20,15,174,28,"INCURSION",22,text,true)
+label(window,18,15,113,28,"INCURSION",19,text,true)
+do
+    local badge=box(window,135,19,53,21,card,5)
+    badge.Name="VersionBadge"
+    label(badge,0,0,53,21,VERSION,12,accent,true,true).Name="Version"
+end
 label(window,21,41,168,19,"Dungeon queue   /   PC",12,dim)
 local drag=box(window,0,0,201,73)
 drag.Active=true

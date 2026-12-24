@@ -1,4 +1,4 @@
--- Anime Incursion v1.8 | PC | Authorized lobby and stage automation
+-- Anime Incursion v1.9 | PC | Authorized lobby and stage automation
 -- Run once in the lobby. Config > Auto Execute > Priority > Auto Join.
 -- Auto Execute is opt-in, per account, and queues only the next in-game transfer.
 -- Requires queue_on_teleport or queueonteleport plus shared local JSON storage.
@@ -9,6 +9,7 @@
 -- Enabled challenges jump the queue after reset, only at a match boundary.
 -- Config > Anti-AFK is opt-in and shared by all profiles on this account.
 -- Keep monitoring results until the lobby loads, even on a failed or delayed transfer.
+-- The battle timer tracks the server deadline independently of webhook delivery.
 -- The literal below contains this file's source so it can travel without a URL.
 local source=[====[
 local source,arrival=...
@@ -175,8 +176,8 @@ local function resultOf(o)
     elseif (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency<0.95 then
         local word=normalized(o.Text)
         if word=="victory" or word=="youwin" or word=="stageclear"
-            or word=="challengecomplete" or word=="ชนะ" or word=="ชัยชนะ" then return "win" end
-        if word=="defeat" or word=="youlose" or word=="gameover" or word=="พ่ายแพ้" then return "loss" end
+            or word=="challengecomplete" or word=="à¸Šà¸™à¸°" or word=="à¸Šà¸±à¸¢à¸Šà¸™à¸°" then return "win" end
+        if word=="defeat" or word=="youlose" or word=="gameover" or word=="à¸žà¹ˆà¸²à¸¢à¹à¸žà¹‰" then return "loss" end
     end
 end
 -- Half-hour slots are positions. "Chapter 8" can be slot four.
@@ -295,7 +296,7 @@ local function createReports()
         return "Delivery unconfirmed / HTTP "..tostring(code or "?")
     end
     function api.test()
-        return post({title="Anime Incursion  /  Webhook test",description="เชื่อมต่อสำเร็จ • ข้อความทดสอบ ไม่นับเป็นรอบเล่น",color=16740143})
+        return post({title="Anime Incursion  /  Webhook test",description="à¹€à¸Šà¸·à¹ˆà¸­à¸¡à¸•à¹ˆà¸­à¸ªà¸³à¹€à¸£à¹‡à¸ˆ â€¢ à¸‚à¹‰à¸­à¸„à¸§à¸²à¸¡à¸—à¸”à¸ªà¸­à¸š à¹„à¸¡à¹ˆà¸™à¸±à¸šà¹€à¸›à¹‡à¸™à¸£à¸­à¸šà¹€à¸¥à¹ˆà¸™",color=16740143})
     end
 
     -- Only accept known item names on the results screen. A reward feed row
@@ -313,7 +314,7 @@ local function createReports()
     names.gem="Gems" names.experience="XP"
     local function amount(raw)
         if type(raw)~="string" then return end
-        local s=plain(raw):gsub(",",""):gsub("×","x")
+        local s=plain(raw):gsub(",",""):gsub("Ã—","x")
         local n,unit=s:match("^[+x]?(%d+%.?%d*)([kmb]?)x?$")
         n=tonumber(n)
         if n and n>0 and n<1e12 then
@@ -480,11 +481,11 @@ local function createReports()
             if x==y then return a<b end
             return x<y
         end)
-        if #keys==0 then return "ไม่พบข้อมูลรางวัล" end
+        if #keys==0 then return "à¹„à¸¡à¹ˆà¸žà¸šà¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¸£à¸²à¸‡à¸§à¸±à¸¥" end
         local out=""
         for _,k in ipairs(keys) do
-            local line=k..(estimated[k] and " ≈ +" or " +")..tostring(t[k])
-            if #out+#line>960 then return out.."\n…" end
+            local line=k..(estimated[k] and " â‰ˆ +" or " +")..tostring(t[k])
+            if #out+#line>960 then return out.."\nâ€¦" end
             out=out..(out=="" and "" or "\n")..line
         end
         return out
@@ -535,7 +536,7 @@ local function createReports()
         return result,tonumber(me:GetAttribute("Level"))
     end
     local function numberText(n)
-        if n==nil then return "ยังอ่านไม่ได้" end
+        if n==nil then return "à¸¢à¸±à¸‡à¸­à¹ˆà¸²à¸™à¹„à¸¡à¹ˆà¹„à¸”à¹‰" end
         return (string.format("%.0f",n):reverse():gsub("(%d%d%d)","%1,"):reverse():gsub("^,",""))
     end
     local function bagField(wanted,fromLobby)
@@ -550,13 +551,13 @@ local function createReports()
         local out,missing="",false
         for _,k in ipairs(keys) do
             if net[k]==nil then missing=true end
-            local name=k=="XP" and (level and "XP (Lv. "..math.floor(level)..")" or "XP (เลเวลปัจจุบัน)") or k
+            local name=k=="XP" and (level and "XP (Lv. "..math.floor(level)..")" or "XP (à¹€à¸¥à¹€à¸§à¸¥à¸›à¸±à¸ˆà¸ˆà¸¸à¸šà¸±à¸™)") or k
             local line=name.."  "..numberText(net[k])
-            if #out+#line>960 then out=out.."\n…" break end
+            if #out+#line>960 then out=out.."\nâ€¦" break end
             out=out..(out=="" and "" or "\n")..line
         end
-        if out=="" then out="ไม่พบรายการรางวัลให้ตรวจยอด" end
-        return {name="ยอดคงเหลือในกระเป๋า"..(fromLobby and " • เมื่อกลับล็อบบี้" or " • หลังจบด่าน"),
+        if out=="" then out="à¹„à¸¡à¹ˆà¸žà¸šà¸£à¸²à¸¢à¸à¸²à¸£à¸£à¸²à¸‡à¸§à¸±à¸¥à¹ƒà¸«à¹‰à¸•à¸£à¸§à¸ˆà¸¢à¸­à¸”" end
+        return {name="à¸¢à¸­à¸”à¸„à¸‡à¹€à¸«à¸¥à¸·à¸­à¹ƒà¸™à¸à¸£à¸°à¹€à¸›à¹‹à¸²"..(fromLobby and " â€¢ à¹€à¸¡à¸·à¹ˆà¸­à¸à¸¥à¸±à¸šà¸¥à¹‡à¸­à¸šà¸šà¸µà¹‰" or " â€¢ à¸«à¸¥à¸±à¸‡à¸ˆà¸šà¸”à¹ˆà¸²à¸™"),
             value=out,inline=false},missing
     end
     local pendingPath=prefix.."balance_updates.json"
@@ -606,8 +607,8 @@ local function createReports()
         local chapter=tonumber(slot and slot.chapter or t.chapter) or 1
         local diff=safe(t.difficulty) or "Default"
         local meter=tonumber(t.meter)
-        local title=g..(mode and (" • "..mode) or "")
-        local info=world.." • Chapter "..chapter.." • "..diff..(meter and (" • "..meter.."%") or "")
+        local title=g..(mode and (" â€¢ "..mode) or "")
+        local info=world.." â€¢ Chapter "..chapter.." â€¢ "..diff..(meter and (" â€¢ "..meter.."%") or "")
         return title,info,g
     end
     function api.record(t,x,s)
@@ -615,6 +616,15 @@ local function createReports()
         local ok,items,est,durationSec=pcall(extract,x,s.back)
         if not ok then items={} est={} durationSec=nil end
         durationSec=x.timeRead or durationSec
+        if x.payout and x.gains then
+            for key,gain in pairs(x.gains) do
+                local name=key=="PassPoints" and "Pass Points" or key
+                if not items[name] and key~="Level" and not (key=="XP" and x.gains.Level)
+                    and math.abs(gain.at-x.payout)<2.5 then
+                    items[name]=gain.n est[name]=true
+                end
+            end
+        end
         for name,n in pairs(x.cards or {}) do
             if not items[name] or (not x.cardEst[name] and n>items[name]) then
                 items[name]=n est[name]=x.cardEst[name]
@@ -622,6 +632,9 @@ local function createReports()
         end
         local seconds=durationSec or math.max(0,math.floor((x.ended or os.clock())-x.started+0.5))
         local title,stage,g=details(t)
+        if x.switch and (g=="Legend" or g=="Story") then
+            stage=stage.."\nâ± Challenge à¸£à¸µà¹€à¸‹à¸•à¹à¸¥à¹‰à¸§ â€¢ à¸£à¸­à¸à¸¥à¸±à¸š Lobby"
+        end
         local won=s.outcome=="win"
         local automatic=s.outcome=="auto"
         stats.auto=stats.auto+(automatic and 1 or 0)
@@ -639,14 +652,14 @@ local function createReports()
         t.logged=true
         write(statsFile,stats)
         if not enabled then return end
-        local embed={title=(automatic and "🔄 Auto Play • จบรอบ" or won and "✅ Victory" or "❌ Defeat").."  •  "..title,description=stage,
+        local embed={title=(automatic and "ðŸ”„ Auto Play â€¢ à¸ˆà¸šà¸£à¸­à¸š" or won and "âœ… Victory" or "âŒ Defeat").."  â€¢  "..title,description=stage,
             color=automatic and 3839472 or won and 4438940 or 15355217,fields={
-                {name="เวลาในดัน",value=(durationSec and "" or "≈ ")..clock(seconds),inline=true},
-                {name="เวลารวมในดัน",value=(stats.approxTime and "≈ " or "")..clock(stats.seconds),inline=true},
-                {name="จำนวนรอบ",value="ทั้งหมด "..stats.runs.." • "..g.." "..stats.counts[g],inline=true},
-                {name="สถิติรวม",value="ชนะ "..stats.wins.."  •  แพ้ "..(stats.runs-stats.wins-stats.auto).."  •  Auto Play "..stats.auto.."  •  คิวรอบที่ "..(tonumber(t.pass) or 1)},
-                {name="รางวัลรอบนี้",value=rewardList(items,est),inline=true},
-                {name="รางวัลสะสมตั้งแต่รีเซ็ต",value=rewardList(stats.items,stats.estimated),inline=true}
+                {name="à¹€à¸§à¸¥à¸²à¹ƒà¸™à¸”à¸±à¸™",value=(durationSec and "" or "â‰ˆ ")..clock(seconds),inline=true},
+                {name="à¹€à¸§à¸¥à¸²à¸£à¸§à¸¡à¹ƒà¸™à¸”à¸±à¸™",value=(stats.approxTime and "â‰ˆ " or "")..clock(stats.seconds),inline=true},
+                {name="à¸ˆà¸³à¸™à¸§à¸™à¸£à¸­à¸š",value="à¸—à¸±à¹‰à¸‡à¸«à¸¡à¸” "..stats.runs.." â€¢ "..g.." "..stats.counts[g],inline=true},
+                {name="à¸ªà¸–à¸´à¸•à¸´à¸£à¸§à¸¡",value="à¸Šà¸™à¸° "..stats.wins.."  â€¢  à¹à¸žà¹‰ "..(stats.runs-stats.wins-stats.auto).."  â€¢  Auto Play "..stats.auto.."  â€¢  à¸„à¸´à¸§à¸£à¸­à¸šà¸—à¸µà¹ˆ "..(tonumber(t.pass) or 1)},
+                {name="à¸£à¸²à¸‡à¸§à¸±à¸¥à¸£à¸­à¸šà¸™à¸µà¹‰",value=rewardList(items,est),inline=true},
+                {name="à¸£à¸²à¸‡à¸§à¸±à¸¥à¸ªà¸°à¸ªà¸¡à¸•à¸±à¹‰à¸‡à¹à¸•à¹ˆà¸£à¸µà¹€à¸‹à¹‡à¸•",value=rewardList(stats.items,stats.estimated),inline=true}
             }}
         x.pending=true x.sentAt=os.clock()
         local runId,target=t.matchId,hookId()
@@ -758,6 +771,10 @@ local function scan()
             end
             if b then
                 local name=normalized(b.Name)
+                if name=="autoplay" or k=="autoplay" or k=="autoplayon" or k=="autoplayoff" then
+                    if s.autoTile and s.autoTile~=b then s.unclearAuto=true end
+                    s.autoTile=b
+                end
                 if k=="choosestage" or name=="choosestage" then s.choose=b end
                 if k=="returntolobby" or k=="backtolobby" or name=="returntolobby" then s.back=b end
                 if k=="halfhourlychallenge" then s.group=b end
@@ -793,8 +810,82 @@ local function watchBattle(t)
             show("Anti-AFK unavailable")
         end
     end)
+    -- Save the original expiry once, before a replay updates t.time.
+    -- Carry the same deadline through every replay in this place.
+    local deadline=tonumber(t.nextReset)
+    local function includeReset(at)
+        at=tonumber(at)
+        if at and at>0 then deadline=math.min(deadline or at,at) end
+    end
+    local settings=t.settings
+    if settings and settings.enabled and settings.enabled.Challenge==false then
+        deadline=nil
+    elseif settings and t.tab~="Challenge" then
+        local start=tonumber(t.launched) or tonumber(t.time)
+        local targets=settings.targets or {}
+        t.rotation=type(t.rotation)=="table" and t.rotation or {}
+        local function include(id,period,offset)
+            local saved=type(t.rotation)=="table" and tonumber(t.rotation[id])
+            local fallback=start and ((math.floor((start-offset)/period)+1)*period+offset)
+            t.rotation[id]=saved or fallback
+            includeReset(t.rotation[id])
+        end
+        for _,id in ipairs(half) do
+            if settings.half or (targets[id] and targets[id].on) then include(id,1800,0) end
+        end
+        if targets.ChallengeDaily and targets.ChallengeDaily.on then include("ChallengeDaily",86400,0) end
+        if targets.ChallengeWeekly and targets.ChallengeWeekly.on then include("ChallengeWeekly",604800,345600) end
+    elseif t.tab=="Challenge" then
+        includeReset(t.reset)
+    end
+    t.nextReset=deadline
+    local due=false
+    local display=Instance.new("TextLabel")
+    display.Name="ChallengeTimer"
+    display.Size=UDim2.fromOffset(378,26) display.Position=UDim2.new(1,-395,0,45)
+    display.BackgroundColor3=Color3.fromRGB(40,43,48)
+    display.TextColor3=Color3.fromRGB(119,225,179)
+    display.Font=Enum.Font.GothamBold display.TextSize=12 display.Parent=ui
+    Instance.new("UICorner",display).CornerRadius=UDim.new(0,6)
+    local lastClock
+    local function watchClock()
+        local now=workspace:GetServerTimeNow()
+        if deadline and now>=deadline then due=true end
+        local seconds=deadline and math.max(0,math.ceil(deadline-now))
+        if lastClock==seconds and lastClock~=nil then return end
+        lastClock=seconds
+        local text=not deadline and "Challenge off" or due and "Challenge READY" or
+            ("Challenge in "..reports.clock(seconds))
+        display.Text="v1.9  /  "..(t.tab or "Queue").."  /  "..text
+        if due then display.TextColor3=Color3.fromRGB(255,161,97) end
+    end
+    watchClock()
     local state="result"
     local sample=reports.newSample()
+    -- Some battle UIs collapse the reward rows. Only use paired, fresh
+    -- balance changes after the initial data has settled. Do not infer a win.
+    local lastValues={}
+    local function observeBalances()
+        if t.tab~="Legend" and t.tab~="Story" then return end
+        local stamp=os.clock()
+        local changes=sample.gains or {}
+        sample.gains=changes
+        for _,key in ipairs({"XP","PassPoints","Gold","Gems","Level"}) do
+            local value=tonumber(me:GetAttribute(key))
+            local before=lastValues[key]
+            lastValues[key]=value
+            if value and before and value>before and stamp-sample.started>4 and not t.logged then
+                changes[key]={at=stamp,n=value-before}
+            end
+        end
+        local function fresh(key)
+            local row=changes[key]
+            if row and stamp-row.at<2.5 then return row end
+        end
+        if (fresh("XP") or fresh("Level") or fresh("PassPoints")) and (fresh("Gold") or fresh("Gems")) then
+            sample.payout=sample.payout or stamp
+        end
+    end
     local current=slotOf(t.id)
     local desired,stable,stableAt
     local touched={}
@@ -870,8 +961,87 @@ local function watchBattle(t)
     end
     local function resetDue()
         if travel.armed then return true end
-        local deadline=tonumber(t.nextReset)
-        return deadline and workspace:GetServerTimeNow()>=deadline or false
+        watchClock()
+        return due
+    end
+    -- Use the game's battle menu only, never a similarly named lobby option.
+    local function replayControl(screen)
+        local menus=pg:FindFirstChild("BattleMenus")
+        local tiles=menus and menus:FindFirstChild("MenuTiles")
+        local node=tiles and tiles:FindFirstChild("AutoPlay")
+        if not node and not screen.unclearAuto then node=screen.autoTile end
+        if not node then return end
+        local button=node:IsA("GuiButton") and node or nil
+        local multiple=false
+        local on
+        local function inspectControl(o)
+            if o:IsA("GuiButton") and visible(o) and not node:IsA("GuiButton") then
+                if button and button~=o then multiple=true end
+                button=o
+            end
+            local raw=textOf(o)
+            if raw and visible(o) then
+                local k=normalized(raw)
+                if k=="autoplayon" or k=="on" or k=="disableautoplay" then on=true end
+                if k=="autoplayoff" or k=="off" or k=="enableautoplay" then on=false end
+            end
+        end
+        inspectControl(node)
+        for _,v in ipairs(node:GetDescendants()) do inspectControl(v) end
+        if multiple or not button or not visible(button) then return end
+        if on==nil then
+            for _,k in ipairs({"AutoPlay","AutoPlayEnabled"}) do
+                local value=me:GetAttribute(k)
+                if type(value)=="boolean" then on=value break end
+            end
+        end
+        return button,on
+    end
+    local replay={seen=false,paused=false,checkedAt=0,started=os.clock()}
+    local function manageReplay(screen)
+        if state~="result" or sample.ended or t.logged or screen.outcome or screen.row or
+            (t.tab~="Story" and t.tab~="Legend") or not t.key then return end
+        local stamp=os.clock()
+        if stamp<replay.checkedAt then return end
+        replay.checkedAt=stamp+0.45
+        local restoring=not due and t.restoreKey==t.key
+        if not restoring and (not due or replay.paused) then return end
+        if restoring and stamp-replay.started<2 then return end
+        local b,on=replayControl(screen)
+        if not b then
+            if not restoring and not replay.noButton then
+                replay.noButton=true
+                sample.notified=true
+                show("Auto Play button not found - waiting for result")
+            end
+            return
+        end
+        if restoring then
+            if on~=true and not replay.seen then
+                local ok,pressed=pcall(press,b)
+                if not ok or not pressed or not ui.Parent or t.stopped then return end
+                show("Auto Play restored")
+            end
+            t.restoreKey=nil
+            save()
+            return
+        end
+        -- A previous reward-only replay identifies Auto Play even when
+        -- the tile has no On/Off text. Never toggle an explicitly off tile.
+        if on==false or (on==nil and not replay.seen) then return end
+        if sample.payout or reports.burst(sample,stamp) then return end
+        local ok,pressed=pcall(press,b)
+        if not ui.Parent or t.stopped then return end
+        if not ok or not pressed then
+            sample.notified=true
+            show("Auto Play blocked - retrying button")
+            return
+        end
+        replay.paused=true
+        t.restoreKey=t.key
+        sample.notified=true
+        save()
+        show("Auto Play paused - finishing round")
     end
     local function travelFailed(serial)
         if serial~=travel.serial or not travel.pending or not ui.Parent or t.stopped then return end
@@ -889,7 +1059,10 @@ local function watchBattle(t)
             return
         end
         local auto=t.result=="auto"
-        if not auto and not s.back and os.clock()-sample.ended<2.4 then return end
+        if not auto and not s.back and os.clock()-sample.ended<(replay.paused and 7 or 2.4) then
+            show("Waiting for Return to Lobby")
+            return
+        end
         if travel.pending or os.clock()<travel.readyAt then
             if auto then nextReplay() end
             return
@@ -902,7 +1075,8 @@ local function watchBattle(t)
         travel.pending=true
         -- An unrelated or disabled Back button can remain on the Auto Play HUD.
         -- Only use the results button when there is an actual end panel.
-        if not auto and s.outcome and s.back and travel.attempts==1 then
+        if not auto and s.back and (s.outcome or sample.outcome) and (travel.attempts==1 or not travel.triedButton) then
+            travel.triedButton=true
             local ok,pressed=pcall(clickOnce,"Return to Lobby",s.back)
             if not ui.Parent or t.stopped then return end
             if ok and pressed then
@@ -957,7 +1131,7 @@ local function watchBattle(t)
                 show("Auto Play #"..totals.runs.." / "..totals.status)
             end
         end
-        local burst=reports.burst(x,stamp)
+        local burst=reports.burst(x,stamp) or x.payout
         if s.outcome then
             x.outcome=s.outcome
             x.ended=x.ended or burst or stamp
@@ -982,11 +1156,15 @@ local function watchBattle(t)
         x.switch=x.switch or resetDue()
         -- Finish the staggered reward animation even if the GUI has closed.
         if stamp-x.ended<1.9 or (x.changed and stamp-x.changed<0.85 and stamp-x.ended<6) then return end
+        -- The game's rewards can appear before the native result panel loads.
+        if x.switch and replay.paused and not x.outcome and stamp-x.ended<4 then return end
         local outcome=x.outcome or "auto"
+        if outcome=="auto" then replay.seen=true end
         local ok=pcall(reports.record,t,x,{outcome=outcome,back=s.back or s.anchor})
         if not ok then
-            warn("[Incursion] Could not prepare report. Retrying.")
-            return
+            warn("[Incursion] Report error. Keeping the match-end decision.")
+            if not x.switch then return end
+            t.logged=true
         end
         if t.logged then
             if x.switch or (outcome=="auto" and t.promoted and t.tab=="Challenge") then
@@ -1008,6 +1186,8 @@ local function watchBattle(t)
         if state=="switch" then leaveForChallenge(s) return end
         if state=="result" or state=="returning" then
             if not t.single and s.slot and s.slot~=current then show("Different match - check stage") stable=nil return end
+            pcall(manageReplay,s)
+            if not ui.Parent or t.stopped then return end
             reportRound(s)
             if state=="switch" then leaveForChallenge(s) return end
             if state=="returning" then return end
@@ -1107,14 +1287,20 @@ local function watchBattle(t)
             local watching=state=="result" or state=="returning" or state=="switch"
             task.wait(watching and 0.16 or 0.45)
             if not ui.Parent then break end
-            if watching then pcall(reports.poll,sample) end
+            pcall(watchClock)
+            if watching then
+                pcall(observeBalances)
+                pcall(reports.poll,sample)
+            end
             local ok,err=pcall(function()
                 local stamp=os.clock()
                 if not watching or stamp>=scanAt or (sample.changed and sample.changed>lastScan) then
                     lastScan=stamp
                     local recent=sample.changed and stamp-sample.changed<3
                     scanAt=stamp+((recent or sample.ended) and 0.25 or 0.62)
-                    update(scan())
+                    local scanned,screen=pcall(scan)
+                    if scanned then update(screen)
+                    elseif state=="result" then reportRound({}) end
                 end
             end)
             if not ok then
@@ -1306,7 +1492,7 @@ if resumeRound then
     if type(ticket.finished)=="table" then finished=ticket.finished end
     if type(ticket.resultsByWindow)=="table" then resultsByWindow=ticket.resultsByWindow end
     if ticket.single then
-        if ticket.result=="win" then
+        if ticket.result=="win" and not (ticket.key and ticket.restoreKey==ticket.key) then
             if ticket.key then finished[ticket.key]=true
             else resultsByWindow[ticket.id]=ticket.window end
         end
@@ -1395,7 +1581,7 @@ local function plan(progress,cs,time)
             if r.expires then reset=math.min(reset or r.expires,r.expires) end
         end
     end
-    local first,waitFor,repeatPick
+    local first,waitFor,repeatPick,restoreJob
     local schedule={times={}}
     local promoted
     local function consider(r)
@@ -1428,6 +1614,7 @@ local function plan(progress,cs,time)
                     local r=inspect(job.id,progress,cs,time,job)
                     r.key=keyOf(job)
                     rows[r.key]=r
+                    if resumeRound and ticket.restoreKey==r.key and not r.reason then restoreJob=r end
                     if finished[r.key] then
                         if not r.reason and not repeatPick then repeatPick=r end
                     else consider(r) end
@@ -1435,7 +1622,8 @@ local function plan(progress,cs,time)
             end
         end
     end
-    if promoted then first=promoted first.promoted=true end
+    if promoted then first=promoted first.promoted=true
+    elseif restoreJob and not finished[restoreJob.key] and (not first or first.tab~="Challenge") then first=restoreJob end
     if not first and profile.loop and repeatPick then
         first=repeatPick
         first.newPass=true
@@ -1665,7 +1853,7 @@ local function tickQueue(token,preview)
     end
     if pick.newPass then finished={} queuePass=queuePass+1 end
     local trip={universe=game.GameId,user=me.UserId,phase="out",time=now(),
-        antiAFK=db.antiAFK,rotation=rotation,nextReset=schedule.nextReset,promoted=pick.promoted,
+        restoreKey=resumeRound and ticket.restoreKey or nil,launched=now(),antiAFK=db.antiAFK,rotation=rotation,nextReset=schedule.nextReset,promoted=pick.promoted,
         matchId=Http:GenerateGUID(false),pass=queuePass,world=pick.world or catalog[pick.id].name,
         chapter=pick.act or pick.chapter,difficulty=pick.diff,meter=pick.meter,
         place=pick.place or config.PlaceFor(catalog[pick.id],pick.chapter),
@@ -2308,7 +2496,7 @@ local function buildWebhook(parent)
         badge.Text=not saved and "No URL" or not canSend and "HTTP unavailable" or on and "Active" or "URL saved"
         badge.TextColor3=on and canSend and green or dim
         total.Text=string.format("%d runs  /  %d wins  /  %d losses  /  %d auto",stats.runs,stats.wins,stats.runs-stats.wins-stats.auto,stats.auto)
-        groups.Text=string.format("Challenge %d    •    Story %d    •    Legend %d",
+        groups.Text=string.format("Challenge %d    â€¢    Story %d    â€¢    Legend %d",
             stats.counts.Challenge or 0,stats.counts.Story or 0,stats.counts.Legend or 0)
         elapsed.Text="Dungeon time   /   "..(stats.approxTime and "~ " or "")..reports.clock(stats.seconds)
         last.Text="Last report   /   "..tostring(stats.status)
